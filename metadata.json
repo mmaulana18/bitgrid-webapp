@@ -1,0 +1,6 @@
+{
+  "name": "Bitgrid",
+  "description": "Instant bitmap, ordered dithering, and custom SVG pixel studio with Figma-ready SVG clipboard copy and export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
