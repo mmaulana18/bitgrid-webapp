@@ -67,8 +67,17 @@ export interface TextOverlaySettings {
   renderMode: TextRenderMode;
 }
 
+export type EffectDriveMode = 'luminance' | 'alpha';
+
+export type KnockoutBgMode = 'none' | 'white' | 'black';
+
 export interface BitmapSettings {
   effectEnabled: boolean;
+  driveMode: EffectDriveMode;
+  preBlur: number; // 0 to 80 px (Gaussian feather before dithering)
+  objectScale: number; // 25 to 150 % (gives breathing room for blurred edges)
+  knockoutBg: KnockoutBgMode;
+  knockoutTolerance: number; // 5 to 80
   algorithm: DitherAlgorithm;
   customMatrix: CustomMatrixConfig;
   pixelSize: number; // 2 to 40

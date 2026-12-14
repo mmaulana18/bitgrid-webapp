@@ -13,6 +13,11 @@ export const DEFAULT_CUSTOM_MATRIX: CustomMatrixConfig = {
 
 export const DEFAULT_SETTINGS: BitmapSettings = {
   effectEnabled: true,
+  driveMode: 'luminance',
+  preBlur: 0,
+  objectScale: 100,
+  knockoutBg: 'none',
+  knockoutTolerance: 24,
   algorithm: 'bayer8',
   customMatrix: DEFAULT_CUSTOM_MATRIX,
   pixelSize: 8,

@@ -360,27 +360,72 @@ export function renderBitmapEffect(
     return { width, height, cols, rows, cellSize, cells: [] };
   }
 
+  // Stage 1: Prepare object canvas (Knockout solid BG -> Scale -> Gaussian Pre-Blur)
+  const preparedCanvas = document.createElement('canvas');
+  preparedCanvas.width = width;
+  preparedCanvas.height = height;
+  const pctx = preparedCanvas.getContext('2d', { willReadFrequently: true })!;
+
+  let workingSource: HTMLCanvasElement = sourceCanvas;
+
+  // Optional 1-click white/black background knockout for non-transparent JPG/PNG objects
+  if (settings.knockoutBg !== 'none') {
+    const koCanvas = document.createElement('canvas');
+    koCanvas.width = width;
+    koCanvas.height = height;
+    const kctx = koCanvas.getContext('2d', { willReadFrequently: true })!;
+    kctx.drawImage(sourceCanvas, 0, 0);
+    const kImg = kctx.getImageData(0, 0, width, height);
+    const kd = kImg.data;
+    const tol = Math.max(5, settings.knockoutTolerance) * 2.55;
+    const softBand = tol * 0.45;
+    const targetVal = settings.knockoutBg === 'white' ? 255 : 0;
+
+    for (let i = 0; i < kd.length; i += 4) {
+      if (kd[i + 3] === 0) continue;
+      const dist = Math.max(
+        Math.abs(kd[i] - targetVal),
+        Math.abs(kd[i + 1] - targetVal),
+        Math.abs(kd[i + 2] - targetVal)
+      );
+      if (dist <= tol) {
+        kd[i + 3] = 0;
+      } else if (dist < tol + softBand) {
+        const keepRatio = (dist - tol) / softBand;
+        kd[i + 3] = Math.round(kd[i + 3] * keepRatio);
+      }
+    }
+    kctx.putImageData(kImg, 0, 0);
+    workingSource = koCanvas;
+  }
+
+  const scaleFactor = Math.max(0.25, Math.min(1.5, settings.objectScale / 100));
+  const drawW = width * scaleFactor;
+  const drawH = height * scaleFactor;
+  const drawX = (width - drawW) / 2;
+  const drawY = (height - drawH) / 2;
+
+  pctx.save();
+  if (settings.preBlur > 0) {
+    pctx.filter = `blur(${settings.preBlur}px)`;
+  }
+  pctx.drawImage(workingSource, drawX, drawY, drawW, drawH);
+  pctx.restore();
+
+  if (
+    settings.textOverlay.enabled &&
+    settings.textOverlay.renderMode === 'dithered'
+  ) {
+    drawTextOverlay(pctx, width, height, settings.textOverlay);
+  }
+
   const sampleCanvas = document.createElement('canvas');
   sampleCanvas.width = cols;
   sampleCanvas.height = rows;
   const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true })!;
   sctx.imageSmoothingEnabled = true;
   sctx.imageSmoothingQuality = 'high';
-
-  if (
-    settings.textOverlay.enabled &&
-    settings.textOverlay.renderMode === 'dithered'
-  ) {
-    const temp = document.createElement('canvas');
-    temp.width = width;
-    temp.height = height;
-    const tctx = temp.getContext('2d')!;
-    tctx.drawImage(sourceCanvas, 0, 0);
-    drawTextOverlay(tctx, width, height, settings.textOverlay);
-    sctx.drawImage(temp, 0, 0, cols, rows);
-  } else {
-    sctx.drawImage(sourceCanvas, 0, 0, cols, rows);
-  }
+  sctx.drawImage(preparedCanvas, 0, 0, cols, rows);
 
   const imageData = sctx.getImageData(0, 0, cols, rows);
   const pixels = imageData.data;
@@ -408,9 +453,20 @@ export function renderBitmapEffect(
     bBuf[i] = nb;
     aBuf[i] = alpha;
 
-    const luma = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255;
-    const peak = Math.max(nr, ng, nb) / 255;
-    let intensity = (luma * 0.45 + peak * 0.55) * alpha;
+    let intensity = 0;
+    if (settings.driveMode === 'alpha') {
+      // Shape Alpha mode: object transparency + Pre-Blur feather directly drives bitmap density.
+      // Works even on pure black SVG/PNG logos!
+      const bShift = settings.brightness / 220;
+      const cMult = 1 + settings.contrast / 120;
+      intensity = Math.max(0, Math.min(1, (alpha - 0.5) * cMult + 0.5 + bShift));
+      if (alpha < 0.01) intensity = 0;
+    } else {
+      const luma = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255;
+      const peak = Math.max(nr, ng, nb) / 255;
+      intensity = (luma * 0.45 + peak * 0.55) * alpha;
+    }
+
     if (settings.invert) {
       intensity = 1 - intensity;
     }
@@ -448,6 +504,11 @@ export function renderBitmapEffect(
     const b = bBuf[i];
     if (settings.colorMode === 'palette') {
       return findNearestPaletteColor(r, g, b, paletteRgb);
+    }
+    // In Shape Alpha mode, very dark pixels (e.g. pure black logos) fall back to foregroundColor
+    // so they remain crisp and luminous on dark canvases.
+    if (settings.driveMode === 'alpha' && Math.max(r, g, b) < 28) {
+      return settings.foregroundColor;
     }
     if (settings.colorMode === 'original') {
       return rgbToHex(r, g, b);

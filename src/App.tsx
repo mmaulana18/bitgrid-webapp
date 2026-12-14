@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, X } from 'lucide-react';
 import { CanvasStage } from './components/CanvasStage';
 import {
   LeftSidebar,
@@ -66,6 +66,140 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Ensures uploaded SVG files without explicit width/height attributes rasterize crisply
+ * by injecting normalized pixel dimensions derived from their viewBox.
+ */
+async function prepareImageObjectUrl(
+  file: File
+): Promise<{ url: string; preferredW?: number; preferredH?: number }> {
+  const isSvg =
+    file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
+  if (!isSvg) {
+    return { url: URL.createObjectURL(file) };
+  }
+
+  try {
+    const rawText = await file.text();
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawText, 'image/svg+xml');
+    const svgEl = doc.querySelector('svg');
+    if (!svgEl) {
+      return { url: URL.createObjectURL(file) };
+    }
+
+    let vw = parseFloat(svgEl.getAttribute('width') || '0');
+    let vh = parseFloat(svgEl.getAttribute('height') || '0');
+    const vb = svgEl.getAttribute('viewBox');
+    if ((!vw || !vh) && vb) {
+      const nums = vb
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number)
+        .filter((n) => Number.isFinite(n));
+      if (nums.length === 4 && nums[2] > 0 && nums[3] > 0) {
+        vw = nums[2];
+        vh = nums[3];
+      }
+    }
+    if (!vw || !vh) {
+      vw = 1000;
+      vh = 1000;
+    }
+
+    const scale = 1000 / Math.max(vw, vh);
+    const outW = Math.max(64, Math.round(vw * scale));
+    const outH = Math.max(64, Math.round(vh * scale));
+    svgEl.setAttribute('width', String(outW));
+    svgEl.setAttribute('height', String(outH));
+    if (!svgEl.getAttribute('xmlns')) {
+      svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+
+    const serialized = new XMLSerializer().serializeToString(svgEl);
+    const blob = new Blob([serialized], {
+      type: 'image/svg+xml;charset=utf-8',
+    });
+    return {
+      url: URL.createObjectURL(blob),
+      preferredW: outW,
+      preferredH: outH,
+    };
+  } catch {
+    return { url: URL.createObjectURL(file) };
+  }
+}
+
+/**
+ * Inspects an uploaded canvas to detect transparent cutouts, dark/black logos,
+ * or flat objects on solid white backgrounds so Bitgrid auto-configures a great result.
+ */
+function analyzeUploadedObject(canvas: HTMLCanvasElement): {
+  isTransparentCutout: boolean;
+  isDarkLogo: boolean;
+  hasWhiteBg: boolean;
+} {
+  const sample = document.createElement('canvas');
+  const sw = 64;
+  const sh = 64;
+  sample.width = sw;
+  sample.height = sh;
+  const ctx = sample.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(canvas, 0, 0, sw, sh);
+  const d = ctx.getImageData(0, 0, sw, sh).data;
+
+  let transparentCount = 0;
+  let opaqueCount = 0;
+  let darkOpaqueCount = 0;
+
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a < 20) {
+      transparentCount++;
+    } else {
+      opaqueCount++;
+      const peak = Math.max(d[i], d[i + 1], d[i + 2]);
+      if (peak < 48) darkOpaqueCount++;
+    }
+  }
+
+  const total = sw * sh;
+  const isTransparentCutout = transparentCount / total > 0.12 && opaqueCount > 0;
+
+  // Check the 4 corners for a solid white background
+  const corners = [
+    0,
+    (sw - 1) * 4,
+    (sh - 1) * sw * 4,
+    ((sh - 1) * sw + (sw - 1)) * 4,
+  ];
+  const whiteCorners = corners.filter(
+    (idx) =>
+      d[idx + 3] > 235 && d[idx] > 240 && d[idx + 1] > 240 && d[idx + 2] > 240
+  ).length;
+  const hasWhiteBg = !isTransparentCutout && whiteCorners === 4;
+
+  // Check if non-white opaque pixels are predominantly dark (e.g. black icon/logo)
+  let nonWhiteCount = 0;
+  let nonWhiteDarkCount = 0;
+  if (hasWhiteBg) {
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] < 230 || d[i + 1] < 230 || d[i + 2] < 230) {
+        nonWhiteCount++;
+        if (Math.max(d[i], d[i + 1], d[i + 2]) < 55) nonWhiteDarkCount++;
+      }
+    }
+  }
+
+  const isDarkLogo = isTransparentCutout
+    ? darkOpaqueCount / Math.max(1, opaqueCount) > 0.65
+    : hasWhiteBg &&
+      nonWhiteCount > 10 &&
+      nonWhiteDarkCount / nonWhiteCount > 0.65;
+
+  return { isTransparentCutout, isDarkLogo, hasWhiteBg };
+}
+
 export default function App() {
   const [settings, setSettings] = useState<BitmapSettings>(DEFAULT_SETTINGS);
   const [leftTab, setLeftTab] = useState<LeftSidebarTab>('layers');
@@ -74,6 +208,7 @@ export default function App() {
     'effect' | 'color' | 'text'
   >('effect');
   const [activeTool, setActiveTool] = useState<CanvasTool>('select');
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const [activePresetId, setActivePresetId] = useState<string | null>(
     'bitgrid-spectrum'
@@ -126,7 +261,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const t = window.setTimeout(() => setToastMessage(null), 2400);
+    const t = window.setTimeout(() => setToastMessage(null), 2800);
     return () => window.clearTimeout(t);
   }, [toastMessage]);
 
@@ -140,15 +275,16 @@ export default function App() {
     setActiveStarterId(art.id);
     setSourceLabel(art.name);
     setDimensions({ width: art.width, height: art.height });
-    if (updateText) {
-      setSettings((prev) => ({
-        ...prev,
-        textOverlay: {
-          ...prev.textOverlay,
-          content: art.defaultText,
-        },
-      }));
-    }
+    setSettings((prev) => ({
+      ...prev,
+      driveMode: 'luminance',
+      preBlur: 0,
+      objectScale: 100,
+      knockoutBg: 'none',
+      textOverlay: updateText
+        ? { ...prev.textOverlay, content: art.defaultText }
+        : prev.textOverlay,
+    }));
     setRenderVersion((v) => v + 1);
   }, []);
 
@@ -157,13 +293,13 @@ export default function App() {
   }, [loadStarter]);
 
   const loadImageFile = useCallback(
-    (file: File) => {
-      const url = URL.createObjectURL(file);
+    async (file: File) => {
+      const { url, preferredW, preferredH } = await prepareImageObjectUrl(file);
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        let w = img.naturalWidth || img.width;
-        let h = img.naturalHeight || img.height;
+        let w = img.naturalWidth || preferredW || img.width || 1000;
+        let h = img.naturalHeight || preferredH || img.height || 1000;
         if (w > MAX_UPLOAD_DIMENSION || h > MAX_UPLOAD_DIMENSION) {
           const scale = MAX_UPLOAD_DIMENSION / Math.max(w, h);
           w = Math.round(w * scale);
@@ -178,26 +314,54 @@ export default function App() {
         ctx.clearRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
 
+        const analysis = analyzeUploadedObject(sourceCanvasRef.current);
+
         setActiveStarterId(null);
-        setSourceLabel(file.name || 'Pasted Image');
+        setSourceLabel(file.name || 'Pasted Object');
         setDimensions({ width: w, height: h });
+
         setSettings((prev) => ({
           ...prev,
+          effectEnabled: true,
+          driveMode:
+            analysis.isTransparentCutout || analysis.isDarkLogo
+              ? 'alpha'
+              : 'luminance',
+          preBlur:
+            analysis.isTransparentCutout || analysis.hasWhiteBg ? 14 : 0,
+          objectScale:
+            analysis.isTransparentCutout || analysis.hasWhiteBg ? 78 : 100,
+          knockoutBg: analysis.hasWhiteBg ? 'white' : 'none',
+          foregroundColor:
+            analysis.isDarkLogo && prev.foregroundColor === '#000000'
+              ? '#FF5C35'
+              : prev.foregroundColor,
           textOverlay: { ...prev.textOverlay, enabled: false },
         }));
+
         setRenderVersion((v) => v + 1);
-        showToast('Image loaded with instant bitmap effect');
+        if (analysis.isTransparentCutout) {
+          showToast(
+            'Object detected — auto-applied Shape Alpha & 14px Pre-Blur feather'
+          );
+        } else if (analysis.hasWhiteBg) {
+          showToast(
+            'White background knocked out — adjust Pre-Blur in Object & Pre-Effect'
+          );
+        } else {
+          showToast('Image loaded — adjust Pre-Blur or Threshold in Design panel');
+        }
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
-        showToast('Could not read image file');
+        showToast('Could not read file — try PNG, JPG, WebP, or standard SVG');
       };
       img.src = url;
     },
     [showToast]
   );
 
-  // Global Ctrl+V / Cmd+V image paste support
+  // Global Ctrl+V / Cmd+V support for BOTH raster images AND raw SVG markup (e.g. Figma "Copy as SVG")
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -210,16 +374,29 @@ export default function App() {
         return;
       }
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (let i = 0; i < items.length; i++) {
-        if (items[i].type.startsWith('image/')) {
-          const file = items[i].getAsFile();
-          if (file) {
-            e.preventDefault();
-            loadImageFile(file);
-            return;
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type.startsWith('image/')) {
+            const file = items[i].getAsFile();
+            if (file) {
+              e.preventDefault();
+              loadImageFile(file);
+              return;
+            }
           }
         }
+      }
+
+      const plainText = e.clipboardData?.getData('text/plain')?.trim() ?? '';
+      if (plainText.includes('<svg') && plainText.includes('</svg>')) {
+        e.preventDefault();
+        const svgStart = plainText.indexOf('<svg');
+        const svgEnd = plainText.lastIndexOf('</svg>') + 6;
+        const cleanSvg = plainText.slice(svgStart, svgEnd);
+        const svgFile = new File([cleanSvg], 'figma-object.svg', {
+          type: 'image/svg+xml',
+        });
+        loadImageFile(svgFile);
       }
     };
     window.addEventListener('paste', handlePaste);
@@ -565,6 +742,13 @@ export default function App() {
           >
             Typography
           </button>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            How It Works
+          </button>
         </nav>
 
         {/* Zone 3: Single Primary Action (Copy SVG for Figma) */}
@@ -669,6 +853,94 @@ export default function App() {
           className="fixed bottom-14 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 text-xs font-medium text-white bg-[#1A1A22] border border-white/15 rounded shadow-xl whitespace-nowrap"
         >
           {toastMessage}
+        </div>
+      )}
+
+      {/* Workflow Guide Modal (User-Triggered Only) */}
+      {guideOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guide-modal-title"
+          onClick={() => setGuideOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-lg bg-[#111114] border border-white/15 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 flex items-center justify-between border-b border-white/[0.08]">
+              <h2
+                id="guide-modal-title"
+                className="text-sm font-semibold text-white"
+              >
+                How Bitgrid Processes Objects into Bitmap Effects
+              </h2>
+              <button
+                type="button"
+                onClick={() => setGuideOpen(false)}
+                aria-label="Close guide"
+                className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-zinc-300 leading-relaxed">
+              <div className="space-y-1">
+                <h3 className="font-semibold text-white">
+                  1. Bring Any Object or Figma Shape
+                </h3>
+                <p className="text-zinc-400">
+                  Drag &amp; drop a PNG, SVG, or JPG, or copy directly from Figma
+                  using <span className="text-zinc-200 font-medium">Copy as SVG</span>{' '}
+                  (or <span className="text-zinc-200 font-medium">Copy as PNG</span>)
+                  and press <span className="font-mono text-zinc-200">Cmd/Ctrl+V</span>{' '}
+                  anywhere on the canvas.
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <h3 className="font-semibold text-white">
+                  2. Soften Hard Edges with Pre-Blur (The Secret Step)
+                </h3>
+                <p className="text-zinc-400">
+                  Ordered dithering (Bayer 8×8) turns midtones into pixel
+                  checkerboards. Flat solid logos have no midtones until you add{' '}
+                  <span className="text-zinc-200 font-medium">Pre-Blur (Feather)</span>{' '}
+                  in <span className="text-zinc-200 font-medium">Object &amp; Pre-Effect</span>.
+                  For dark or black logos, use{' '}
+                  <span className="text-zinc-200 font-medium">Shape Alpha</span>;
+                  for logos on white paper, enable{' '}
+                  <span className="text-zinc-200 font-medium">Knockout White BG</span>.
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <h3 className="font-semibold text-white">
+                  3. Customize Grid &amp; Paste Vector Back into Figma
+                </h3>
+                <p className="text-zinc-400">
+                  Dial <span className="text-zinc-200 font-medium">Pixel Size</span>,{' '}
+                  <span className="text-zinc-200 font-medium">Custom Matrix</span>, or
+                  upload your own <span className="text-zinc-200 font-medium">Custom SVG</span>{' '}
+                  pixel cell. Click <span className="text-[#FF5C35] font-medium">Copy SVG</span>{' '}
+                  and press <span className="font-mono text-zinc-200">Cmd/Ctrl+V</span>{' '}
+                  inside Figma for native editable vectors.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0D0D10] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setGuideOpen(false)}
+                className="px-4 py-1.5 text-xs font-semibold bg-[#FF5C35] hover:bg-[#ff6d4a] text-white rounded transition-colors cursor-pointer"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

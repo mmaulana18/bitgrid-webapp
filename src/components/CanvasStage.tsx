@@ -267,7 +267,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     e.preventDefault();
     setIsFileDragging(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
+    if (
+      file &&
+      (file.type.startsWith('image/') ||
+        /\.(svg|png|jpe?g|webp|gif)$/i.test(file.name))
+    ) {
       onFileDrop(file);
     }
   };

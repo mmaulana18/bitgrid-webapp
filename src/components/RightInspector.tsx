@@ -172,6 +172,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   focusedSection,
 }) => {
   const [openSections, setOpenSections] = useState({
+    object: true,
     algorithm: true,
     shape: true,
     color: true,
@@ -186,7 +187,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (focusedSection === 'text') {
       setOpenSections((prev) => ({ ...prev, typography: true }));
     } else if (focusedSection === 'effect') {
-      setOpenSections((prev) => ({ ...prev, algorithm: true, shape: true }));
+      setOpenSections((prev) => ({ ...prev, object: true, algorithm: true, shape: true }));
     } else if (focusedSection === 'color') {
       setOpenSections((prev) => ({ ...prev, color: true }));
     }
@@ -242,6 +243,117 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
       {/* Scrollable Figma Property Sections */}
       <div className="flex-1 overflow-y-auto studio-scroll divide-y divide-white/[0.07]">
+        {/* Section 0: Object & Pre-Effect (Blur / Feather / Knockout) */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSection('object')}
+            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-200 hover:bg-white/[0.02] transition-colors cursor-pointer"
+          >
+            <span>Object &amp; Pre-Effect</span>
+            {openSections.object ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+            )}
+          </button>
+
+          {openSections.object && (
+            <div className="px-4 pb-4 space-y-3.5">
+              <div className="space-y-1.5">
+                <span className="block text-[11px] text-zinc-400">
+                  Drive Dither By
+                </span>
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#18181D] rounded">
+                  {(
+                    [
+                      { id: 'luminance', label: 'Photo / Gradient' },
+                      { id: 'alpha', label: 'Shape Alpha (Logo)' },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => onChange({ driveMode: mode.id })}
+                      className={`py-1 px-1.5 text-[10px] font-medium rounded-xs transition-colors truncate cursor-pointer ${
+                        settings.driveMode === mode.id
+                          ? 'bg-[#2B2B35] text-white'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <NumberSliderControl
+                label="Pre-Blur (Feather)"
+                value={settings.preBlur}
+                min={0}
+                max={80}
+                unit="px"
+                onChange={(preBlur) => onChange({ preBlur })}
+              />
+
+              <NumberSliderControl
+                label="Object Scale"
+                value={settings.objectScale}
+                min={25}
+                max={150}
+                unit="%"
+                onChange={(objectScale) => onChange({ objectScale })}
+              />
+
+              <div className="space-y-1.5">
+                <span className="block text-[11px] text-zinc-400">
+                  Knockout Solid Background
+                </span>
+                <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#18181D] rounded">
+                  {(
+                    [
+                      { id: 'none', label: 'Off' },
+                      { id: 'white', label: 'White BG' },
+                      { id: 'black', label: 'Black BG' },
+                    ] as const
+                  ).map((ko) => (
+                    <button
+                      key={ko.id}
+                      type="button"
+                      onClick={() => onChange({ knockoutBg: ko.id })}
+                      className={`py-1 text-[10px] font-medium rounded-xs transition-colors truncate cursor-pointer ${
+                        settings.knockoutBg === ko.id
+                          ? 'bg-[#2B2B35] text-white'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {ko.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {settings.knockoutBg !== 'none' && (
+                <NumberSliderControl
+                  label="Knockout Tolerance"
+                  value={settings.knockoutTolerance}
+                  min={5}
+                  max={80}
+                  unit="%"
+                  onChange={(knockoutTolerance) =>
+                    onChange({ knockoutTolerance })
+                  }
+                />
+              )}
+
+              <p className="text-[10px] leading-relaxed text-zinc-500">
+                Tip: Flat logos or SVGs need Pre-Blur (10–30px) to create soft
+                edge tones for Bayer dithering. Use Shape Alpha for dark logos.
+              </p>
+            </div>
+          )}
+        </div>
+
         {/* Section 1: Algorithm & Pixel Grid */}
         <div>
           <button
