@@ -14,6 +14,7 @@ import {
   ColorMode,
   ColorPalette,
   ConnectionMode,
+  ConnectionStyle,
   DitherAlgorithm,
   TextOverlaySettings,
   TextPlacement,
@@ -35,6 +36,7 @@ interface RightInspectorProps {
   onTextChange: (patch: Partial<TextOverlaySettings>) => void;
   onLoadGoogleFont: (family: string, weight?: number) => Promise<void>;
   palettes: ColorPalette[];
+  activeColors: string[];
   onSelectPalette: (palette: ColorPalette) => void;
   onSavePalette: (palette: ColorPalette) => void;
   onDeletePalette: (id: string) => void;
@@ -71,8 +73,15 @@ const CELL_SHAPES: Array<{ id: CellShape; label: string }> = [
 
 const CONNECTION_MODES: Array<{ id: ConnectionMode; label: string }> = [
   { id: 'none', label: 'Off' },
+  { id: 'nearest', label: 'Nearest' },
   { id: 'angle', label: 'By Angle' },
   { id: 'organic', label: 'Organic' },
+];
+
+const CONNECTION_STYLES: Array<{ id: ConnectionStyle; label: string }> = [
+  { id: 'metaball', label: 'Metaball' },
+  { id: 'ribbon', label: 'Ribbon' },
+  { id: 'circuit', label: 'Circuit' },
 ];
 
 const QUICK_ANGLES = [0, 45, 90, 135];
@@ -177,6 +186,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onTextChange,
   onLoadGoogleFont,
   palettes,
+  activeColors,
   onSelectPalette,
   onSavePalette,
   onDeletePalette,
@@ -515,13 +525,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onChange={(cellRotation) => onChange({ cellRotation })}
               />
 
-              {/* Angle-Connected Liquid Metaball Bridges */}
+              {/* Universal Proximity-Only Grid Connection Explorer */}
               <div className="space-y-3 pt-2.5 border-t border-white/[0.06]">
                 <div className="space-y-1.5">
                   <span className="block text-[11px] font-medium text-zinc-300">
-                    Connected Bridges (Metaball)
+                    Connect Nearby Grid Cells
                   </span>
-                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#18181D] rounded">
+                  <div className="grid grid-cols-4 gap-1 p-0.5 bg-[#18181D] rounded">
                     {CONNECTION_MODES.map((cm) => (
                       <button
                         key={cm.id}
@@ -539,48 +549,108 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </div>
                 </div>
 
-                {settings.connectionMode === 'angle' && (
-                  <div className="space-y-2">
+                {settings.connectionMode !== 'none' && (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] text-zinc-400">
+                        Connector Style
+                      </span>
+                      <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#18181D] rounded">
+                        {CONNECTION_STYLES.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() =>
+                              onChange({ connectionStyle: st.id })
+                            }
+                            className={`py-1 text-[10px] font-medium rounded-xs transition-colors cursor-pointer ${
+                              settings.connectionStyle === st.id
+                                ? 'bg-[#2B2B35] text-white'
+                                : 'text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <NumberSliderControl
-                      label="Connection Angle"
-                      value={settings.connectionAngle}
-                      min={0}
-                      max={180}
-                      unit="°"
-                      onChange={(connectionAngle) =>
-                        onChange({ connectionAngle })
+                      label="Max Reach (Nearest)"
+                      value={settings.connectionRadius}
+                      min={1}
+                      max={2.8}
+                      step={0.05}
+                      unit="×"
+                      onChange={(connectionRadius) =>
+                        onChange({ connectionRadius })
                       }
                     />
-                    <div className="grid grid-cols-4 gap-1">
-                      {QUICK_ANGLES.map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() => onChange({ connectionAngle: deg })}
-                          className={`py-1 font-mono tabular-nums text-[10px] rounded border transition-colors cursor-pointer ${
-                            settings.connectionAngle === deg
-                              ? 'bg-[#25252F] border-[#FF5C35] text-white'
-                              : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {deg}°
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
-                {settings.connectionMode !== 'none' && (
-                  <NumberSliderControl
-                    label="Bridge Strength"
-                    value={settings.connectionStrength}
-                    min={10}
-                    max={100}
-                    unit="%"
-                    onChange={(connectionStrength) =>
-                      onChange({ connectionStrength })
-                    }
-                  />
+                    <NumberSliderControl
+                      label="Max Links / Cell"
+                      value={settings.connectionMaxLinks}
+                      min={1}
+                      max={6}
+                      onChange={(connectionMaxLinks) =>
+                        onChange({ connectionMaxLinks })
+                      }
+                    />
+
+                    {settings.connectionMode === 'angle' && (
+                      <div className="space-y-2">
+                        <NumberSliderControl
+                          label="Connection Angle"
+                          value={settings.connectionAngle}
+                          min={0}
+                          max={180}
+                          unit="°"
+                          onChange={(connectionAngle) =>
+                            onChange({ connectionAngle })
+                          }
+                        />
+                        <div className="grid grid-cols-4 gap-1">
+                          {QUICK_ANGLES.map((deg) => (
+                            <button
+                              key={deg}
+                              type="button"
+                              onClick={() =>
+                                onChange({ connectionAngle: deg })
+                              }
+                              className={`py-1 font-mono tabular-nums text-[10px] rounded border transition-colors cursor-pointer ${
+                                settings.connectionAngle === deg
+                                  ? 'bg-[#25252F] border-[#FF5C35] text-white'
+                                  : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {deg}°
+                            </button>
+                          ))}
+                        </div>
+                        <NumberSliderControl
+                          label="Angle Tolerance"
+                          value={settings.connectionAngleSpread}
+                          min={12}
+                          max={90}
+                          unit="°"
+                          onChange={(connectionAngleSpread) =>
+                            onChange({ connectionAngleSpread })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <NumberSliderControl
+                      label="Bridge Thickness"
+                      value={settings.connectionStrength}
+                      min={10}
+                      max={100}
+                      unit="%"
+                      onChange={(connectionStrength) =>
+                        onChange({ connectionStrength })
+                      }
+                    />
+                  </div>
                 )}
               </div>
             </div>
@@ -652,6 +722,61 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   disabled={settings.transparentBg}
                   onChange={(backgroundColor) => onChange({ backgroundColor })}
                 />
+              </div>
+
+              {/* Strict Max 5 Colors Output Lock */}
+              <div className="p-2.5 rounded bg-[#141419] border border-white/[0.08] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={settings.maxColorsEnabled}
+                      onChange={(e) =>
+                        onChange({ maxColorsEnabled: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 rounded accent-[#FF5C35] cursor-pointer"
+                    />
+                    <span>Fix Max 5 Colors</span>
+                  </label>
+                  <span className="font-mono tabular-nums text-[10px] text-zinc-400">
+                    {activeColors.length}{' '}
+                    {activeColors.length === 1 ? 'color' : 'colors'}
+                  </span>
+                </div>
+
+                {settings.maxColorsEnabled && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-4 gap-1">
+                      {[2, 3, 4, 5].map((cap) => (
+                        <button
+                          key={cap}
+                          type="button"
+                          onClick={() => onChange({ maxColors: cap })}
+                          className={`py-0.5 font-mono tabular-nums text-[10px] rounded border transition-colors cursor-pointer ${
+                            settings.maxColors === cap
+                              ? 'bg-[#25252F] border-[#FF5C35] text-white'
+                              : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          Max {cap}
+                        </button>
+                      ))}
+                    </div>
+
+                    {activeColors.length > 0 && (
+                      <div className="flex items-center gap-1">
+                        {activeColors.slice(0, 5).map((hex) => (
+                          <span
+                            key={hex}
+                            title={hex}
+                            className="h-3.5 flex-1 rounded-xs border border-white/15"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-4">

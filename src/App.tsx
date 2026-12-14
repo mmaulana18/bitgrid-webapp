@@ -183,6 +183,7 @@ export default function App() {
     cols: Math.ceil(STARTER_ARTWORKS[0].width / DEFAULT_SETTINGS.pixelSize),
     rows: Math.ceil(STARTER_ARTWORKS[0].height / DEFAULT_SETTINGS.pixelSize),
   });
+  const [activeColors, setActiveColors] = useState<string[]>([]);
   const [renderVersion, setRenderVersion] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [headerCopied, setHeaderCopied] = useState(false);
@@ -366,6 +367,7 @@ export default function App() {
 
       lastRenderRef.current = result;
       setGridInfo({ cols: result.cols, rows: result.rows });
+      setActiveColors(result.activeColors);
     });
 
     return () => window.cancelAnimationFrame(rafId);
@@ -865,10 +867,16 @@ export default function App() {
           cellRotation: settings.cellRotation,
           sizeModulation: settings.sizeModulation,
           connectionMode: settings.connectionMode,
+          connectionStyle: settings.connectionStyle,
           connectionAngle: settings.connectionAngle,
+          connectionAngleSpread: settings.connectionAngleSpread,
+          connectionRadius: settings.connectionRadius,
+          connectionMaxLinks: settings.connectionMaxLinks,
           connectionStrength: settings.connectionStrength,
           colorMode: settings.colorMode,
           activePaletteId: settings.activePaletteId,
+          maxColorsEnabled: settings.maxColorsEnabled,
+          maxColors: settings.maxColors,
           foregroundColor: settings.foregroundColor,
           backgroundColor: settings.backgroundColor,
           transparentBg: settings.transparentBg,
@@ -1308,6 +1316,7 @@ export default function App() {
           onTextChange={handleTextChange}
           onLoadGoogleFont={handleLoadGoogleFont}
           palettes={allPalettes}
+          activeColors={activeColors}
           onSelectPalette={handleSelectPalette}
           onSavePalette={handleSavePalette}
           onDeletePalette={handleDeletePalette}

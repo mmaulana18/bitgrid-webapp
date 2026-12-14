@@ -22,7 +22,9 @@ export type CellShape =
   | 'star'
   | 'custom-svg';
 
-export type ConnectionMode = 'none' | 'angle' | 'organic';
+export type ConnectionMode = 'none' | 'nearest' | 'angle' | 'organic';
+
+export type ConnectionStyle = 'metaball' | 'ribbon' | 'circuit';
 
 export type TextPlacement = 'bottom-left' | 'center' | 'top-left' | 'bottom-center';
 
@@ -49,7 +51,10 @@ export type ObjectFillMode =
   | 'linear'
   | 'radial'
   | 'conic'
-  | 'mesh';
+  | 'mesh'
+  | 'sculpt-3d';
+
+export type Sculpt3DStyle = 'inflate' | 'bevel' | 'chrome' | 'iridescent';
 
 export interface GradientStop {
   id: string;
@@ -66,6 +71,10 @@ export interface ObjectFillConfig {
   centerY: number; // 0 to 100
   radius: number; // 15 to 150
   opacity: number; // 0 to 100
+  sculptStyle: Sculpt3DStyle;
+  depth3d: number; // 10 to 100
+  gloss3d: number; // 0 to 100
+  lightElevation: number; // 15 to 85 deg
 }
 
 export type ColorThemeMood =
@@ -146,10 +155,16 @@ export interface BitmapSettings {
   cellRotation: number; // 0 to 360 deg
   sizeModulation: number; // 0 to 100 (%)
   connectionMode: ConnectionMode;
+  connectionStyle: ConnectionStyle;
   connectionAngle: number; // 0 to 180 deg
-  connectionStrength: number; // 0 to 100 (%)
+  connectionAngleSpread: number; // 12 to 90 deg
+  connectionRadius: number; // 1.0 to 2.8 grid units (strict nearest reach)
+  connectionMaxLinks: number; // 1 to 6 closest neighbors per cell
+  connectionStrength: number; // 10 to 100 (%)
   colorMode: ColorMode;
   activePaletteId: string;
+  maxColorsEnabled: boolean; // When true, strictly quantizes output to <= maxColors (max 5)
+  maxColors: number; // 2 to 5
   foregroundColor: string;
   backgroundColor: string;
   transparentBg: boolean;

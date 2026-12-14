@@ -39,6 +39,7 @@ export interface RenderedCell {
 
 export interface BridgeGeometry {
   color: string;
+  isStraight?: boolean;
   p1x: number;
   p1y: number;
   p2x: number;
@@ -61,6 +62,7 @@ export interface RenderResult {
   cellSize: number;
   cells: RenderedCell[];
   bridges: BridgeGeometry[];
+  activeColors: string[];
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -212,10 +214,273 @@ function hashNoise(gx: number, gy: number): number {
   return n - Math.floor(n);
 }
 
+function sampleGradientRgb(
+  stops: Array<{ pos: number; r: number; g: number; b: number }>,
+  tRaw: number
+): [number, number, number] {
+  const t = Math.max(0, Math.min(1, tRaw));
+  if (stops.length === 1 || t <= stops[0].pos) {
+    return [stops[0].r, stops[0].g, stops[0].b];
+  }
+  const last = stops[stops.length - 1];
+  if (t >= last.pos) {
+    return [last.r, last.g, last.b];
+  }
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (t >= a.pos && t <= b.pos) {
+      const span = Math.max(0.0001, b.pos - a.pos);
+      const u = (t - a.pos) / span;
+      return [
+        a.r + (b.r - a.r) * u,
+        a.g + (b.g - a.g) * u,
+        a.b + (b.b - a.b) * u,
+      ];
+    }
+  }
+  return [last.r, last.g, last.b];
+}
+
 /**
- * Paints a professional Solid / Linear / Radial / Conic / Mesh color gradient directly
+ * Generates real 3D sculptural shading (Inflate Pillow, Chisel Bevel, Liquid Chrome, Iridescent)
+ * directly from a 2D object's alpha silhouette or luminance relief using fast normal-mapped lighting.
+ */
+function apply3DSculptToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fill: ObjectFillConfig,
+  sortedStops: Array<{ color: string; position: number }>
+): void {
+  const maxDim = 340;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const sw = Math.max(32, Math.round(width * scale));
+  const sh = Math.max(32, Math.round(height * scale));
+  const total = sw * sh;
+
+  const baseCanvas = document.createElement('canvas');
+  baseCanvas.width = sw;
+  baseCanvas.height = sh;
+  const bctx = baseCanvas.getContext('2d', { willReadFrequently: true })!;
+  bctx.drawImage(ctx.canvas, 0, 0, sw, sh);
+  const baseData = bctx.getImageData(0, 0, sw, sh).data;
+
+  let transparentCount = 0;
+  for (let i = 3; i < baseData.length; i += 4) {
+    if (baseData[i] < 24) transparentCount++;
+  }
+  const isCutout = transparentCount / total > 0.04;
+
+  // Build multi-scale smooth heightfield from alpha cutout (or luminance + dome for full-bleed photos)
+  const heightBuf = new Float32Array(total);
+  const blurCanvas = document.createElement('canvas');
+  blurCanvas.width = sw;
+  blurCanvas.height = sh;
+  const blctx = blurCanvas.getContext('2d', { willReadFrequently: true })!;
+
+  const radii =
+    fill.sculptStyle === 'bevel'
+      ? [Math.max(1, sw * 0.012), Math.max(2, sw * 0.028), Math.max(4, sw * 0.055)]
+      : [Math.max(1.5, sw * 0.018), Math.max(4, sw * 0.052), Math.max(9, sw * 0.115)];
+  const weights =
+    fill.sculptStyle === 'bevel' ? [0.55, 0.3, 0.15] : [0.22, 0.38, 0.4];
+
+  for (let pass = 0; pass < radii.length; pass++) {
+    blctx.clearRect(0, 0, sw, sh);
+    blctx.save();
+    blctx.filter = `blur(${radii[pass].toFixed(1)}px)`;
+    blctx.drawImage(baseCanvas, 0, 0);
+    blctx.restore();
+    const bd = blctx.getImageData(0, 0, sw, sh).data;
+    const w = weights[pass];
+
+    if (isCutout) {
+      for (let i = 0; i < total; i++) {
+        heightBuf[i] += (bd[i * 4 + 3] / 255) * w;
+      }
+    } else {
+      for (let i = 0; i < total; i++) {
+        const idx = i * 4;
+        const luma =
+          (0.299 * bd[idx] + 0.587 * bd[idx + 1] + 0.114 * bd[idx + 2]) / 255;
+        heightBuf[i] += luma * w;
+      }
+    }
+  }
+
+  // Sculpt profile shaping (dome curvature for inflate/chrome, crisp slope for bevel)
+  for (let y = 0; y < sh; y++) {
+    const nyCoord = (y / Math.max(1, sh - 1)) * 2 - 1;
+    for (let x = 0; x < sw; x++) {
+      const i = y * sw + x;
+      let h = heightBuf[i];
+      if (!isCutout) {
+        const nxCoord = (x / Math.max(1, sw - 1)) * 2 - 1;
+        const dome = Math.max(0, 1 - (nxCoord * nxCoord + nyCoord * nyCoord) * 0.52);
+        h = h * 0.65 + dome * 0.35;
+      } else if (fill.sculptStyle === 'inflate' || fill.sculptStyle === 'chrome') {
+        // Smooth spherical puff profile
+        h = Math.sqrt(Math.max(0, Math.min(1, h)));
+      }
+      heightBuf[i] = h;
+    }
+  }
+
+  // Lighting vectors from user angle (azimuth) & lightElevation (altitude)
+  const azRad = ((fill.angle - 90) * Math.PI) / 180;
+  const elRad = (Math.max(12, Math.min(85, fill.lightElevation)) * Math.PI) / 180;
+  const lx = Math.cos(elRad) * Math.cos(azRad);
+  const ly = Math.cos(elRad) * Math.sin(azRad);
+  const lz = Math.sin(elRad);
+
+  // Blinn-Phong half vector with viewer at (0, 0, 1)
+  const hxRaw = lx;
+  const hyRaw = ly;
+  const hzRaw = lz + 1;
+  const hLen = Math.hypot(hxRaw, hyRaw, hzRaw) || 1;
+  const hx = hxRaw / hLen;
+  const hy = hyRaw / hLen;
+  const hz = hzRaw / hLen;
+
+  // Rim bounce light on opposite side for studio depth
+  const rxL = -lx * 0.65;
+  const ryL = -ly * 0.65;
+  const rzL = 0.55;
+
+  const stopsRgb = sortedStops.map((s) => {
+    const [r, g, b] = hexToRgb(s.color);
+    return { pos: Math.max(0, Math.min(1, s.position / 100)), r, g, b };
+  });
+
+  const depthFactor =
+    (Math.max(10, Math.min(100, fill.depth3d)) / 100) *
+    (fill.sculptStyle === 'bevel' ? 16 : 10.5);
+  const glossFactor = Math.max(0, Math.min(1, fill.gloss3d / 100));
+  const shininess =
+    fill.sculptStyle === 'chrome'
+      ? 36
+      : fill.sculptStyle === 'bevel'
+        ? 28
+        : 18;
+
+  const outImg = bctx.createImageData(sw, sh);
+  const out = outImg.data;
+
+  for (let y = 0; y < sh; y++) {
+    const ym = y > 0 ? y - 1 : 0;
+    const yp = y < sh - 1 ? y + 1 : sh - 1;
+    for (let x = 0; x < sw; x++) {
+      const i = y * sw + x;
+      const idx = i * 4;
+      const alpha = baseData[idx + 3];
+      if (alpha < 6) {
+        out[idx + 3] = 0;
+        continue;
+      }
+
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x < sw - 1 ? x + 1 : sw - 1;
+
+      // Sobel surface gradient
+      const tl = heightBuf[ym * sw + xm];
+      const tc = heightBuf[ym * sw + x];
+      const tr = heightBuf[ym * sw + xp];
+      const ml = heightBuf[y * sw + xm];
+      const mr = heightBuf[y * sw + xp];
+      const bl = heightBuf[yp * sw + xm];
+      const bc = heightBuf[yp * sw + x];
+      const br = heightBuf[yp * sw + xp];
+
+      const gx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * 0.25;
+      const gy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * 0.25;
+
+      const nxRaw = -gx * depthFactor;
+      const nyRaw = -gy * depthFactor;
+      const nLen = Math.hypot(nxRaw, nyRaw, 1) || 1;
+      const nx = nxRaw / nLen;
+      const ny = nyRaw / nLen;
+      const nz = 1 / nLen;
+
+      const ndotl = Math.max(0, nx * lx + ny * ly + nz * lz);
+      const rimBounce = Math.max(0, nx * rxL + ny * ryL + nz * rzL);
+      const spec =
+        Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), shininess) *
+        glossFactor;
+      const fresnel = Math.pow(Math.max(0, 1 - nz), 2.1);
+      const hVal = heightBuf[i];
+
+      let r = 0;
+      let g = 0;
+      let b = 0;
+
+      if (fill.sculptStyle === 'chrome') {
+        // Liquid chrome environment reflection bands
+        const refBand =
+          0.5 +
+          (nx * lx + ny * ly) * 0.85 +
+          Math.sin(nz * 5.2 + hVal * 2.4) * 0.24;
+        const [sr, sg, sb] = sampleGradientRgb(stopsRgb, refBand);
+        const shade = 0.32 + ndotl * 0.78 + rimBounce * 0.28;
+        r = sr * shade + spec * 250 + fresnel * 95;
+        g = sg * shade + spec * 252 + fresnel * 105;
+        b = sb * shade + spec * 255 + fresnel * 120;
+      } else if (fill.sculptStyle === 'iridescent') {
+        // Angle-dependent pearlescent spectrum shift across stops
+        const iridT =
+          (fresnel * 0.82 +
+            ndotl * 0.42 +
+            (nx * 0.28 - ny * 0.24) +
+            hVal * 0.25 +
+            2) %
+          1;
+        const [sr, sg, sb] = sampleGradientRgb(stopsRgb, iridT);
+        const shade = 0.36 + ndotl * 0.72 + rimBounce * 0.3;
+        r = sr * shade + spec * 225 + fresnel * 68;
+        g = sg * shade + spec * 235 + fresnel * 80;
+        b = sb * shade + spec * 250 + fresnel * 110;
+      } else if (fill.sculptStyle === 'bevel') {
+        // Architectural faceted relief
+        const facet = Math.max(0, Math.min(1, (ndotl - 0.48) * 1.65 + 0.52));
+        const [sr, sg, sb] = sampleGradientRgb(
+          stopsRgb,
+          facet * 0.78 + hVal * 0.22
+        );
+        const shade = 0.26 + facet * 0.84 + rimBounce * 0.22;
+        r = sr * shade + spec * 240;
+        g = sg * shade + spec * 240;
+        b = sb * shade + spec * 245;
+      } else {
+        // 'inflate' — sculptural 3D pillow / balloon lighting
+        const t = Math.max(0, Math.min(1, 0.14 + ndotl * 0.68 + hVal * 0.22));
+        const [sr, sg, sb] = sampleGradientRgb(stopsRgb, t);
+        const shade = 0.28 + ndotl * 0.78 + rimBounce * 0.24;
+        r = sr * shade + spec * 230 + fresnel * 55;
+        g = sg * shade + spec * 232 + fresnel * 60;
+        b = sb * shade + spec * 238 + fresnel * 70;
+      }
+
+      out[idx] = clamp255(r);
+      out[idx + 1] = clamp255(g);
+      out[idx + 2] = clamp255(b);
+      out[idx + 3] = alpha;
+    }
+  }
+
+  bctx.putImageData(outImg, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(baseCanvas, 0, 0, width, height);
+
+  // Release temporary buffers immediately
+  baseCanvas.width = 0;
+  blurCanvas.width = 0;
+}
+
+/**
+ * Paints a professional Solid / Linear / Radial / Conic / Mesh / 3D Sculpt fill directly
  * inside the alpha silhouette of any flat object (via source-atop), transforming flat
- * monochrome icons/logos into vivid multi-tone studio artwork prior to bitmap dithering.
+ * monochrome icons/logos into vivid multi-tone or 3D-lit studio artwork prior to bitmap dithering.
  */
 function applyObjectFillToCanvas(
   ctx: CanvasRenderingContext2D,
@@ -235,6 +500,12 @@ function applyObjectFillToCanvas(
   if (fill.mode === 'solid') {
     ctx.fillStyle = fill.solidColor;
     ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  if (fill.mode === 'sculpt-3d') {
+    apply3DSculptToCanvas(ctx, width, height, fill, sortedStops);
     ctx.restore();
     return;
   }
@@ -283,7 +554,6 @@ function applyObjectFillToCanvas(
       sortedStops.forEach((s) => {
         grad.addColorStop(Math.max(0, Math.min(1, s.position / 100)), s.color);
       });
-      // Smoothly wrap conic seam back to first color
       if (sortedStops[sortedStops.length - 1].position < 99) {
         grad.addColorStop(1, sortedStops[0].color);
       }
@@ -330,6 +600,7 @@ function applyObjectFillToCanvas(
   });
 
   ctx.drawImage(off, 0, 0);
+  off.width = 0;
   ctx.restore();
 }
 
@@ -532,8 +803,129 @@ function drawHexagon(
 }
 
 /**
- * Computes concave liquid/metaball Bézier bridges connecting neighboring bitmap cells
- * along a chosen angle (0°-180°, e.g., 45° diagonal ribbons) or organically in all directions.
+ * Deterministic perceptual K-Means color quantizer that strictly caps all output cells
+ * to at most `maxColors` (2–5) distinct hex colors with zero flicker across renders.
+ */
+function quantizeCellsToMaxColors(
+  cells: RenderedCell[],
+  enabled: boolean,
+  maxColors: number
+): string[] {
+  if (cells.length === 0) return [];
+
+  const freq = new Map<string, { hex: string; r: number; g: number; b: number; count: number }>();
+  for (let i = 0; i < cells.length; i++) {
+    const hex = cells[i].color.toUpperCase();
+    const existing = freq.get(hex);
+    if (existing) {
+      existing.count++;
+    } else {
+      const [r, g, b] = hexToRgb(hex);
+      freq.set(hex, { hex, r, g, b, count: 1 });
+    }
+  }
+
+  const entries = Array.from(freq.values()).sort((a, b) => b.count - a.count);
+  const limit = Math.max(2, Math.min(5, Math.round(maxColors)));
+
+  if (!enabled || entries.length <= limit) {
+    return entries.map((e) => e.hex);
+  }
+
+  // Deterministic furthest-point seeding weighted mildly by frequency
+  const centroids: Array<{ r: number; g: number; b: number }> = [
+    { r: entries[0].r, g: entries[0].g, b: entries[0].b },
+  ];
+
+  while (centroids.length < limit) {
+    let bestIdx = 0;
+    let bestScore = -1;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      let minDist = Infinity;
+      for (let c = 0; c < centroids.length; c++) {
+        const dr = e.r - centroids[c].r;
+        const dg = e.g - centroids[c].g;
+        const db = e.b - centroids[c].b;
+        const d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+        if (d < minDist) minDist = d;
+      }
+      const score = minDist * Math.pow(e.count, 0.22);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    centroids.push({
+      r: entries[bestIdx].r,
+      g: entries[bestIdx].g,
+      b: entries[bestIdx].b,
+    });
+  }
+
+  // 8 fast weighted K-Means refinement iterations
+  const assignments = new Int32Array(entries.length);
+  for (let iter = 0; iter < 8; iter++) {
+    const sumR = new Float64Array(limit);
+    const sumG = new Float64Array(limit);
+    const sumB = new Float64Array(limit);
+    const sumW = new Float64Array(limit);
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      let bestC = 0;
+      let bestD = Infinity;
+      for (let c = 0; c < limit; c++) {
+        const dr = e.r - centroids[c].r;
+        const dg = e.g - centroids[c].g;
+        const db = e.b - centroids[c].b;
+        const d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+        if (d < bestD) {
+          bestD = d;
+          bestC = c;
+        }
+      }
+      assignments[i] = bestC;
+      sumR[bestC] += e.r * e.count;
+      sumG[bestC] += e.g * e.count;
+      sumB[bestC] += e.b * e.count;
+      sumW[bestC] += e.count;
+    }
+
+    for (let c = 0; c < limit; c++) {
+      if (sumW[c] > 0) {
+        centroids[c].r = sumR[c] / sumW[c];
+        centroids[c].g = sumG[c] / sumW[c];
+        centroids[c].b = sumB[c] / sumW[c];
+      }
+    }
+  }
+
+  const paletteHex = centroids.map((c) => rgbToHex(c.r, c.g, c.b).toUpperCase());
+  const remap = new Map<string, string>();
+  const finalCounts = new Map<string, number>();
+
+  for (let i = 0; i < entries.length; i++) {
+    const targetHex = paletteHex[assignments[i]];
+    remap.set(entries[i].hex, targetHex);
+    finalCounts.set(targetHex, (finalCounts.get(targetHex) ?? 0) + entries[i].count);
+  }
+
+  for (let i = 0; i < cells.length; i++) {
+    const mapped = remap.get(cells[i].color.toUpperCase());
+    if (mapped) cells[i].color = mapped;
+  }
+
+  return Array.from(finalCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([hex]) => hex);
+}
+
+/**
+ * Universal proximity-only grid connection engine:
+ * Works with ANY algorithm and ANY cell shape, strictly connecting cells only to their
+ * closest nearby neighbors within `connectionRadius` (never connecting distant isolated cells).
+ * Supports Metaball (liquid concave necks), Ribbon (geometric bars), and Circuit (sleek traces).
  */
 function computeCellBridges(
   cells: RenderedCell[],
@@ -547,107 +939,197 @@ function computeCellBridges(
     return [];
   }
 
-  const grid = new Array<RenderedCell | undefined>(cols * rows);
-  for (let i = 0; i < cells.length; i++) {
+  const totalCells = cells.length;
+  if (totalCells < 2) return [];
+
+  // Map grid coords -> cell index (-1 means empty)
+  const gridIdx = new Int32Array(cols * rows).fill(-1);
+  for (let i = 0; i < totalCells; i++) {
     const c = cells[i];
-    grid[c.gy * cols + c.gx] = c;
+    gridIdx[c.gy * cols + c.gx] = i;
   }
 
-  const axes: Array<{ dx: number; dy: number; angleDeg: number; isDiag: boolean }> = [
-    { dx: 1, dy: 0, angleDeg: 0, isDiag: false },
-    { dx: 1, dy: 1, angleDeg: 45, isDiag: true },
-    { dx: 0, dy: 1, angleDeg: 90, isDiag: false },
-    { dx: -1, dy: 1, angleDeg: 135, isDiag: true },
-  ];
-
+  const maxReach = Math.max(1.0, Math.min(2.8, settings.connectionRadius));
+  const stepBound = Math.ceil(maxReach);
   const targetAngle = ((settings.connectionAngle % 180) + 180) % 180;
-  const strength = Math.max(0, Math.min(1, settings.connectionStrength / 100));
-  const minNeeded = 1.02 - strength * 0.72;
+  const angleSpread = Math.max(10, Math.min(90, settings.connectionAngleSpread));
+  const strength = Math.max(0.08, Math.min(1, settings.connectionStrength / 100));
+  const maxLinksPerCell =
+    settings.connectionMode === 'organic'
+      ? Math.max(4, Math.min(6, settings.connectionMaxLinks))
+      : Math.max(1, Math.min(6, settings.connectionMaxLinks));
 
-  const activeAxes = axes
-    .map((ax) => {
-      let weight = 0;
-      if (settings.connectionMode === 'organic') {
-        weight = ax.isDiag ? 0.84 : 1.0;
-      } else {
+  // Precompute candidate neighbor offsets sorted strictly nearest-first
+  const offsets: Array<{
+    dx: number;
+    dy: number;
+    dist: number;
+    angleWeight: number;
+  }> = [];
+
+  for (let dy = -stepBound; dy <= stepBound; dy++) {
+    for (let dx = -stepBound; dx <= stepBound; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxReach + 0.001) continue;
+
+      let angleWeight = 1;
+      if (settings.connectionMode === 'angle') {
+        let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+        deg = ((deg % 180) + 180) % 180;
         const diff = Math.min(
-          Math.abs(ax.angleDeg - targetAngle),
-          180 - Math.abs(ax.angleDeg - targetAngle)
+          Math.abs(deg - targetAngle),
+          180 - Math.abs(deg - targetAngle)
         );
-        // Focused directional cone around chosen angle (~42° half-width)
-        weight = diff < 42 ? Math.cos((diff / 42) * (Math.PI / 2)) : 0;
+        if (diff > angleSpread) continue;
+        angleWeight = Math.cos((diff / angleSpread) * (Math.PI / 2) * 0.85);
       }
-      return { ...ax, weight };
-    })
-    .filter((ax) => ax.weight > 0.08);
 
-  if (activeAxes.length === 0) return [];
+      offsets.push({ dx, dy, dist, angleWeight });
+    }
+  }
 
+  if (offsets.length === 0) return [];
+
+  // Nearest Euclidean neighbors first so each cell strictly links to its closest neighbors
+  offsets.sort((a, b) => a.dist - b.dist || b.angleWeight - a.angleWeight);
+
+  const linkCounts = new Uint8Array(totalCells);
+  const visitedPairs = new Set<number>();
   const bridges: BridgeGeometry[] = [];
+  const style = settings.connectionStyle;
 
-  for (let i = 0; i < cells.length; i++) {
+  for (let i = 0; i < totalCells; i++) {
+    if (linkCounts[i] >= maxLinksPerCell) continue;
     const a = cells[i];
     const axCenter = a.gx * cellSize + cellSize / 2;
     const ayCenter = a.gy * cellSize + cellSize / 2;
     const rA = (baseDrawSize * a.scale) / 2;
 
-    for (let k = 0; k < activeAxes.length; k++) {
-      const axis = activeAxes[k];
-      const nx = a.gx + axis.dx;
-      const ny = a.gy + axis.dy;
+    for (let k = 0; k < offsets.length; k++) {
+      if (linkCounts[i] >= maxLinksPerCell) break;
+      const off = offsets[k];
+      const nx = a.gx + off.dx;
+      const ny = a.gy + off.dy;
       if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
-      const b = grid[ny * cols + nx];
-      if (!b) continue;
 
-      const avgScale = (a.scale + b.scale) / 2;
-      if (avgScale <= minNeeded) continue;
+      const j = gridIdx[ny * cols + nx];
+      if (j === -1 || j === i) continue;
 
-      const bridgeT =
-        Math.min(1, (avgScale - minNeeded) / Math.max(0.12, 1 - minNeeded)) *
-        axis.weight;
-      if (bridgeT <= 0.05) continue;
+      const lo = i < j ? i : j;
+      const hi = i < j ? j : i;
+      const pairKey = lo * totalCells + hi;
+      if (visitedPairs.has(pairKey)) continue;
 
+      // Respect neighbor link budget in strict Nearest / Angle modes
+      if (
+        settings.connectionMode !== 'organic' &&
+        linkCounts[j] >= maxLinksPerCell
+      ) {
+        continue;
+      }
+
+      const b = cells[j];
       const bxCenter = b.gx * cellSize + cellSize / 2;
       const byCenter = b.gy * cellSize + cellSize / 2;
       const rB = (baseDrawSize * b.scale) / 2;
 
       const vx = bxCenter - axCenter;
       const vy = byCenter - ayCenter;
-      const dist = Math.hypot(vx, vy);
-      if (dist < 0.001) continue;
+      const distPx = Math.hypot(vx, vy);
+      if (distPx < 0.001) continue;
 
-      const ux = vx / dist;
-      const uy = vy / dist;
+      // Smooth proximity falloff: immediate neighbors fuse strongly, edge-of-reach links stay delicate
+      const proxRatio = Math.max(
+        0.2,
+        1 - (off.dist - 1) / Math.max(0.45, maxReach)
+      );
+      const bridgeT = Math.min(1, strength * proxRatio * off.angleWeight);
+      if (bridgeT < 0.06) continue;
+
+      visitedPairs.add(pairKey);
+      linkCounts[i]++;
+      linkCounts[j]++;
+
+      const ux = vx / distPx;
+      const uy = vy / distPx;
       const px = -uy;
       const py = ux;
 
-      // Tuck attachment points slightly inside each cell for seamless rounded joints
-      const aX = axCenter + ux * rA * 0.28;
-      const aY = ayCenter + uy * rA * 0.28;
-      const bX = bxCenter - ux * rB * 0.28;
-      const bY = byCenter - uy * rB * 0.28;
+      if (style === 'circuit') {
+        const halfThick = Math.max(
+          0.7,
+          Math.min(Math.min(rA, rB) * 0.55, cellSize * (0.04 + 0.16 * bridgeT))
+        );
+        bridges.push({
+          color: a.color,
+          isStraight: true,
+          p1x: axCenter + px * halfThick,
+          p1y: ayCenter + py * halfThick,
+          p2x: bxCenter + px * halfThick,
+          p2y: byCenter + py * halfThick,
+          p3x: bxCenter - px * halfThick,
+          p3y: byCenter - py * halfThick,
+          p4x: axCenter - px * halfThick,
+          p4y: ayCenter - py * halfThick,
+          c1x: 0,
+          c1y: 0,
+          c2x: 0,
+          c2y: 0,
+        });
+      } else if (style === 'ribbon') {
+        const aX = axCenter + ux * rA * 0.15;
+        const aY = ayCenter + uy * rA * 0.15;
+        const bX = bxCenter - ux * rB * 0.15;
+        const bY = byCenter - uy * rB * 0.15;
+        const halfA = Math.max(0.8, rA * (0.28 + 0.58 * bridgeT));
+        const halfB = Math.max(0.8, rB * (0.28 + 0.58 * bridgeT));
+        bridges.push({
+          color: a.color,
+          isStraight: true,
+          p1x: aX + px * halfA,
+          p1y: aY + py * halfA,
+          p2x: bX + px * halfB,
+          p2y: bY + py * halfB,
+          p3x: bX - px * halfB,
+          p3y: bY - py * halfB,
+          p4x: aX - px * halfA,
+          p4y: aY - py * halfA,
+          c1x: 0,
+          c1y: 0,
+          c2x: 0,
+          c2y: 0,
+        });
+      } else {
+        // 'metaball' — liquid concave Bézier joint between nearest neighbors
+        const aX = axCenter + ux * rA * 0.24;
+        const aY = ayCenter + uy * rA * 0.24;
+        const bX = bxCenter - ux * rB * 0.24;
+        const bY = byCenter - uy * rB * 0.24;
 
-      const hA = rA * (0.58 + 0.36 * bridgeT);
-      const hB = rB * (0.58 + 0.36 * bridgeT);
-      const midX = (aX + bX) / 2;
-      const midY = (aY + bY) / 2;
-      const waist = Math.min(hA, hB) * (0.12 + 0.8 * bridgeT * bridgeT);
+        const hA = Math.max(0.9, rA * (0.52 + 0.42 * bridgeT));
+        const hB = Math.max(0.9, rB * (0.52 + 0.42 * bridgeT));
+        const midX = (aX + bX) / 2;
+        const midY = (aY + bY) / 2;
+        const waist = Math.min(hA, hB) * (0.14 + 0.76 * bridgeT * bridgeT);
 
-      bridges.push({
-        color: a.color,
-        p1x: aX + px * hA,
-        p1y: aY + py * hA,
-        p2x: bX + px * hB,
-        p2y: bY + py * hB,
-        p3x: bX - px * hB,
-        p3y: bY - py * hB,
-        p4x: aX - px * hA,
-        p4y: aY - py * hA,
-        c1x: midX + px * waist,
-        c1y: midY + py * waist,
-        c2x: midX - px * waist,
-        c2y: midY - py * waist,
-      });
+        bridges.push({
+          color: a.color,
+          isStraight: false,
+          p1x: aX + px * hA,
+          p1y: aY + py * hA,
+          p2x: bX + px * hB,
+          p2y: bY + py * hB,
+          p3x: bX - px * hB,
+          p3y: bY - py * hB,
+          p4x: aX - px * hA,
+          p4y: aY - py * hA,
+          c1x: midX + px * waist,
+          c1y: midY + py * waist,
+          c2x: midX - px * waist,
+          c2y: midY - py * waist,
+        });
+      }
     }
   }
 
@@ -746,7 +1228,16 @@ export function renderBitmapEffect(
     if (!skipLegacyText && settings.textOverlay.enabled) {
       drawTextOverlay(ctx, width, height, settings.textOverlay);
     }
-    return { width, height, cols, rows, cellSize, cells: [], bridges: [] };
+    return {
+      width,
+      height,
+      cols,
+      rows,
+      cellSize,
+      cells: [],
+      bridges: [],
+      activeColors: [],
+    };
   }
 
   if (
@@ -794,7 +1285,8 @@ export function renderBitmapEffect(
     aBuf[i] = alpha;
 
     let intensity = 0;
-    if (settings.driveMode === 'alpha') {
+    const is3dSculpt = settings.objectFill.mode === 'sculpt-3d';
+    if (settings.driveMode === 'alpha' && !is3dSculpt) {
       const bShift = settings.brightness / 220;
       const cMult = 1 + settings.contrast / 120;
       intensity = Math.max(0, Math.min(1, (alpha - 0.5) * cMult + 0.5 + bShift));
@@ -1013,7 +1505,14 @@ export function renderBitmapEffect(
   const hasRot = Math.abs(settings.cellRotation % 360) > 0.01;
   const roundFactor = Math.max(0, Math.min(0.5, settings.cellRoundness / 100));
 
-  // Compute directional / organic liquid bridges between adjacent cells
+  // Strictly enforce max-N color output (<= 5 colors) BEFORE bridge generation so bridges match
+  const activeColors = quantizeCellsToMaxColors(
+    cells,
+    settings.maxColorsEnabled,
+    settings.maxColors
+  );
+
+  // Compute proximity-only bridges between closest neighboring cells
   const bridges = computeCellBridges(
     cells,
     cols,
@@ -1041,9 +1540,15 @@ export function renderBitmapEffect(
       for (let i = 0; i < group.length; i++) {
         const br = group[i];
         ctx.moveTo(br.p1x, br.p1y);
-        ctx.quadraticCurveTo(br.c1x, br.c1y, br.p2x, br.p2y);
-        ctx.lineTo(br.p3x, br.p3y);
-        ctx.quadraticCurveTo(br.c2x, br.c2y, br.p4x, br.p4y);
+        if (br.isStraight) {
+          ctx.lineTo(br.p2x, br.p2y);
+          ctx.lineTo(br.p3x, br.p3y);
+          ctx.lineTo(br.p4x, br.p4y);
+        } else {
+          ctx.quadraticCurveTo(br.c1x, br.c1y, br.p2x, br.p2y);
+          ctx.lineTo(br.p3x, br.p3y);
+          ctx.quadraticCurveTo(br.c2x, br.c2y, br.p4x, br.p4y);
+        }
         ctx.closePath();
       }
       ctx.fill();
@@ -1217,6 +1722,7 @@ export function renderBitmapEffect(
     cellSize,
     cells,
     bridges,
+    activeColors,
   };
 }
 
@@ -1278,9 +1784,15 @@ export function buildVectorSvg(
       const dCmds: string[] = [];
       for (let i = 0; i < group.length; i++) {
         const b = group[i];
-        dCmds.push(
-          `M${f(b.p1x)} ${f(b.p1y)}Q${f(b.c1x)} ${f(b.c1y)} ${f(b.p2x)} ${f(b.p2y)}L${f(b.p3x)} ${f(b.p3y)}Q${f(b.c2x)} ${f(b.c2y)} ${f(b.p4x)} ${f(b.p4y)}Z`
-        );
+        if (b.isStraight) {
+          dCmds.push(
+            `M${f(b.p1x)} ${f(b.p1y)}L${f(b.p2x)} ${f(b.p2y)}L${f(b.p3x)} ${f(b.p3y)}L${f(b.p4x)} ${f(b.p4y)}Z`
+          );
+        } else {
+          dCmds.push(
+            `M${f(b.p1x)} ${f(b.p1y)}Q${f(b.c1x)} ${f(b.c1y)} ${f(b.p2x)} ${f(b.p2y)}L${f(b.p3x)} ${f(b.p3y)}Q${f(b.c2x)} ${f(b.c2y)} ${f(b.p4x)} ${f(b.p4y)}Z`
+          );
+        }
       }
       parts.push(`  <path fill="${color}" d="${dCmds.join('')}" />`);
     });
