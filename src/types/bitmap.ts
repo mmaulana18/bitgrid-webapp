@@ -22,11 +22,51 @@ export type CellShape =
   | 'star'
   | 'custom-svg';
 
+export type ConnectionMode = 'none' | 'angle' | 'organic';
+
 export type TextPlacement = 'bottom-left' | 'center' | 'top-left' | 'bottom-center';
 
 export type TextRenderMode = 'crisp' | 'roughened' | 'dithered';
 
 export type CanvasTool = 'select' | 'hand';
+
+export type EffectDriveMode = 'luminance' | 'alpha';
+
+export type KnockoutBgMode = 'none' | 'white' | 'black';
+
+export type LayerBlendMode =
+  | 'source-over'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'difference'
+  | 'lighten'
+  | 'darken';
+
+export type ObjectFillMode =
+  | 'original'
+  | 'solid'
+  | 'linear'
+  | 'radial'
+  | 'conic'
+  | 'mesh';
+
+export interface GradientStop {
+  id: string;
+  color: string;
+  position: number; // 0 to 100
+}
+
+export interface ObjectFillConfig {
+  mode: ObjectFillMode;
+  solidColor: string;
+  stops: GradientStop[];
+  angle: number; // 0 to 360
+  centerX: number; // 0 to 100
+  centerY: number; // 0 to 100
+  radius: number; // 15 to 150
+  opacity: number; // 0 to 100
+}
 
 export type ColorThemeMood =
   | 'brand-spectrum'
@@ -46,7 +86,7 @@ export interface ColorPalette {
 
 export interface CustomMatrixConfig {
   size: 2 | 3 | 4;
-  values: number[]; // length size*size, values 0..(size*size - 1)
+  values: number[];
 }
 
 export interface CustomSvgCellConfig {
@@ -61,31 +101,53 @@ export interface TextOverlaySettings {
   fontWeight: number;
   fontSize: number; // relative percentage of canvas width (3 - 22)
   lineHeight: number; // multiplier 0.8 - 1.8
-  letterSpacing: number; // px -4 to 20
+  letterSpacing: number; // px -6 to 20
   color: string;
   placement: TextPlacement;
   renderMode: TextRenderMode;
 }
 
-export type EffectDriveMode = 'luminance' | 'alpha';
+export type StudioLayerKind = 'starter' | 'image' | 'text';
 
-export type KnockoutBgMode = 'none' | 'white' | 'black';
+export interface StudioLayer {
+  id: string;
+  name: string;
+  kind: StudioLayerKind;
+  visible: boolean;
+  locked: boolean;
+  opacity: number; // 0 to 100
+  blendMode: LayerBlendMode;
+  x: number; // -50 to 50 (% offset from center)
+  y: number; // -50 to 50 (% offset from center)
+  scale: number; // 10 to 200 (%)
+  rotation: number; // -180 to 180 deg
+  starterId?: string;
+  imageId?: string; // points to offscreen HTMLCanvasElement in memory cache
+  width?: number;
+  height?: number;
+  text?: TextOverlaySettings;
+}
 
 export interface BitmapSettings {
   effectEnabled: boolean;
   driveMode: EffectDriveMode;
-  preBlur: number; // 0 to 80 px (Gaussian feather before dithering)
-  objectScale: number; // 25 to 150 % (gives breathing room for blurred edges)
+  preBlur: number; // 0 to 80 px
+  objectScale: number; // 25 to 150 %
   knockoutBg: KnockoutBgMode;
   knockoutTolerance: number; // 5 to 80
+  objectFill: ObjectFillConfig;
   algorithm: DitherAlgorithm;
   customMatrix: CustomMatrixConfig;
   pixelSize: number; // 2 to 40
   cellShape: CellShape;
   customSvgCell: CustomSvgCellConfig;
+  cellRoundness: number; // 0 to 50 (%)
   cellGap: number; // 0 to 60 (%)
   cellRotation: number; // 0 to 360 deg
-  sizeModulation: number; // 0 to 100 (%) blend luminance into cell size
+  sizeModulation: number; // 0 to 100 (%)
+  connectionMode: ConnectionMode;
+  connectionAngle: number; // 0 to 180 deg
+  connectionStrength: number; // 0 to 100 (%)
   colorMode: ColorMode;
   activePaletteId: string;
   foregroundColor: string;
@@ -95,6 +157,8 @@ export interface BitmapSettings {
   brightness: number; // -100 to 100
   threshold: number; // 5 to 95
   saturation: number; // -100 to 100
+  hueShift: number; // -180 to 180 deg
+  temperature: number; // -100 to 100
   invert: boolean;
   textOverlay: TextOverlaySettings;
 }
@@ -117,4 +181,12 @@ export interface StarterArtwork {
   height: number;
   defaultText: string;
   previewGradient: string;
+}
+
+export interface BulkQueueItem {
+  id: string;
+  file: File;
+  name: string;
+  thumbUrl: string | null;
+  status: 'queued' | 'processing' | 'done' | 'error';
 }

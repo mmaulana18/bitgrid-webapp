@@ -13,7 +13,9 @@ import {
   CellShape,
   ColorMode,
   ColorPalette,
+  ConnectionMode,
   DitherAlgorithm,
+  TextOverlaySettings,
   TextPlacement,
   TextRenderMode,
 } from '../types/bitmap';
@@ -23,11 +25,14 @@ import { NumberSliderControl } from './NumberSliderControl';
 import { CustomMatrixEditor } from './CustomMatrixEditor';
 import { CustomSvgEditor } from './CustomSvgEditor';
 import { ColorLibraryPanel } from './ColorLibraryPanel';
+import { ObjectFillEditor } from './ObjectFillEditor';
 
 interface RightInspectorProps {
   settings: BitmapSettings;
   onChange: (patch: Partial<BitmapSettings>) => void;
-  onTextChange: (patch: Partial<BitmapSettings['textOverlay']>) => void;
+  activeTextLayer: TextOverlaySettings;
+  activeTextLayerName?: string;
+  onTextChange: (patch: Partial<TextOverlaySettings>) => void;
   onLoadGoogleFont: (family: string, weight?: number) => Promise<void>;
   palettes: ColorPalette[];
   onSelectPalette: (palette: ColorPalette) => void;
@@ -63,6 +68,14 @@ const CELL_SHAPES: Array<{ id: CellShape; label: string }> = [
   { id: 'star', label: 'Star' },
   { id: 'custom-svg', label: 'Custom SVG' },
 ];
+
+const CONNECTION_MODES: Array<{ id: ConnectionMode; label: string }> = [
+  { id: 'none', label: 'Off' },
+  { id: 'angle', label: 'By Angle' },
+  { id: 'organic', label: 'Organic' },
+];
+
+const QUICK_ANGLES = [0, 45, 90, 135];
 
 const COLOR_MODES: Array<{ id: ColorMode; label: string }> = [
   { id: 'vivid', label: 'Vivid' },
@@ -159,6 +172,8 @@ const HexColorField: React.FC<HexColorFieldProps> = ({
 export const RightInspector: React.FC<RightInspectorProps> = ({
   settings,
   onChange,
+  activeTextLayer,
+  activeTextLayerName,
   onTextChange,
   onLoadGoogleFont,
   palettes,
@@ -187,7 +202,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (focusedSection === 'text') {
       setOpenSections((prev) => ({ ...prev, typography: true }));
     } else if (focusedSection === 'effect') {
-      setOpenSections((prev) => ({ ...prev, object: true, algorithm: true, shape: true }));
+      setOpenSections((prev) => ({
+        ...prev,
+        object: true,
+        algorithm: true,
+        shape: true,
+      }));
     } else if (focusedSection === 'color') {
       setOpenSections((prev) => ({ ...prev, color: true }));
     }
@@ -209,7 +229,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const handleSelectFont = async (family: string) => {
     setFontLoading(true);
     onTextChange({ fontFamily: family });
-    await onLoadGoogleFont(family, settings.textOverlay.fontWeight);
+    await onLoadGoogleFont(family, activeTextLayer.fontWeight);
     setFontLoading(false);
   };
 
@@ -236,21 +256,21 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       {/* Inspector Header */}
       <div className="h-10 px-4 flex items-center justify-between border-b border-white/[0.07] shrink-0">
         <span className="text-xs font-semibold text-white">Design</span>
-        <span className="font-mono text-[10px] text-zinc-500">
+        <span className="font-mono tabular-nums text-[10px] text-zinc-500">
           {settings.algorithm} · {settings.pixelSize}px
         </span>
       </div>
 
       {/* Scrollable Figma Property Sections */}
       <div className="flex-1 overflow-y-auto studio-scroll divide-y divide-white/[0.07]">
-        {/* Section 0: Object & Pre-Effect (Blur / Feather / Knockout) */}
+        {/* Section 0: Object, Pre-Effect & Gradient Fill */}
         <div>
           <button
             type="button"
             onClick={() => toggleSection('object')}
             className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-200 hover:bg-white/[0.02] transition-colors cursor-pointer"
           >
-            <span>Object &amp; Pre-Effect</span>
+            <span>Object, Gradient &amp; Pre-Effect</span>
             {openSections.object ? (
               <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
             ) : (
@@ -346,10 +366,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               )}
 
-              <p className="text-[10px] leading-relaxed text-zinc-500">
-                Tip: Flat logos or SVGs need Pre-Blur (10–30px) to create soft
-                edge tones for Bayer dithering. Use Shape Alpha for dark logos.
-              </p>
+              {/* Pro Flat Object -> Solid / Linear / Radial / Conic / Mesh Gradient */}
+              <ObjectFillEditor
+                fill={settings.objectFill}
+                palettes={palettes}
+                activePaletteId={settings.activePaletteId}
+                onChange={(objectFill) => onChange({ objectFill })}
+              />
             </div>
           )}
         </div>
@@ -428,14 +451,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           )}
         </div>
 
-        {/* Section 2: Cell Shape & Custom SVG */}
+        {/* Section 2: Cell Shape, Roundness & Connected Bridges */}
         <div>
           <button
             type="button"
             onClick={() => toggleSection('shape')}
             className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-200 hover:bg-white/[0.02] transition-colors cursor-pointer"
           >
-            <span>Cell Shape &amp; Custom SVG</span>
+            <span>Cell Shape &amp; Connected Grid</span>
             {openSections.shape ? (
               <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
             ) : (
@@ -472,6 +495,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               )}
 
+              {settings.cellShape === 'square' && (
+                <NumberSliderControl
+                  label="Corner Roundness"
+                  value={settings.cellRoundness}
+                  min={0}
+                  max={50}
+                  unit="%"
+                  onChange={(cellRoundness) => onChange({ cellRoundness })}
+                />
+              )}
+
               <NumberSliderControl
                 label="Cell Rotation"
                 value={settings.cellRotation}
@@ -480,11 +514,80 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 unit="°"
                 onChange={(cellRotation) => onChange({ cellRotation })}
               />
+
+              {/* Angle-Connected Liquid Metaball Bridges */}
+              <div className="space-y-3 pt-2.5 border-t border-white/[0.06]">
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-medium text-zinc-300">
+                    Connected Bridges (Metaball)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#18181D] rounded">
+                    {CONNECTION_MODES.map((cm) => (
+                      <button
+                        key={cm.id}
+                        type="button"
+                        onClick={() => onChange({ connectionMode: cm.id })}
+                        className={`py-1 text-[10px] font-medium rounded-xs transition-colors cursor-pointer ${
+                          settings.connectionMode === cm.id
+                            ? 'bg-[#FF5C35] text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {cm.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {settings.connectionMode === 'angle' && (
+                  <div className="space-y-2">
+                    <NumberSliderControl
+                      label="Connection Angle"
+                      value={settings.connectionAngle}
+                      min={0}
+                      max={180}
+                      unit="°"
+                      onChange={(connectionAngle) =>
+                        onChange({ connectionAngle })
+                      }
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {QUICK_ANGLES.map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => onChange({ connectionAngle: deg })}
+                          className={`py-1 font-mono tabular-nums text-[10px] rounded border transition-colors cursor-pointer ${
+                            settings.connectionAngle === deg
+                              ? 'bg-[#25252F] border-[#FF5C35] text-white'
+                              : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {settings.connectionMode !== 'none' && (
+                  <NumberSliderControl
+                    label="Bridge Strength"
+                    value={settings.connectionStrength}
+                    min={10}
+                    max={100}
+                    unit="%"
+                    onChange={(connectionStrength) =>
+                      onChange({ connectionStrength })
+                    }
+                  />
+                )}
+              </div>
             </div>
           )}
         </div>
 
-        {/* Section 3: Color, Library & Tone */}
+        {/* Section 3: Color, Library & Pro Tone Grading */}
         <div>
           <button
             type="button"
@@ -537,7 +640,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   <HexColorField
                     label="Pixel Ink"
                     value={settings.foregroundColor}
-                    onChange={(foregroundColor) => onChange({ foregroundColor })}
+                    onChange={(foregroundColor) =>
+                      onChange({ foregroundColor })
+                    }
                   />
                 )}
 
@@ -597,31 +702,51 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onChange={(threshold) => onChange({ threshold })}
                 />
                 {settings.colorMode !== 'duotone' && (
-                  <NumberSliderControl
-                    label="Saturation"
-                    value={settings.saturation}
-                    min={-100}
-                    max={100}
-                    onChange={(saturation) => onChange({ saturation })}
-                  />
+                  <>
+                    <NumberSliderControl
+                      label="Saturation"
+                      value={settings.saturation}
+                      min={-100}
+                      max={100}
+                      onChange={(saturation) => onChange({ saturation })}
+                    />
+                    <NumberSliderControl
+                      label="Hue Shift"
+                      value={settings.hueShift}
+                      min={-180}
+                      max={180}
+                      unit="°"
+                      onChange={(hueShift) => onChange({ hueShift })}
+                    />
+                    <NumberSliderControl
+                      label="Temperature"
+                      value={settings.temperature}
+                      min={-100}
+                      max={100}
+                      onChange={(temperature) => onChange({ temperature })}
+                    />
+                  </>
                 )}
               </div>
             </div>
           )}
         </div>
 
-        {/* Section 4: Google Fonts Typography */}
+        {/* Section 4: Google Fonts Typography (Bound to Active Text Layer) */}
         <div>
           <button
             type="button"
             onClick={() => toggleSection('typography')}
             className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-200 hover:bg-white/[0.02] transition-colors cursor-pointer"
           >
-            <span>Typography (Google Fonts)</span>
+            <span className="truncate">
+              Typography
+              {activeTextLayerName ? ` · ${activeTextLayerName}` : ''}
+            </span>
             {openSections.typography ? (
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
             )}
           </button>
 
@@ -629,12 +754,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <div className="px-4 pb-4 space-y-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] text-zinc-400">
-                  Show poster text overlay
+                  Show text layer
                 </span>
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer select-none">
                   <input
                     type="checkbox"
-                    checked={settings.textOverlay.enabled}
+                    checked={activeTextLayer.enabled}
                     onChange={(e) =>
                       onTextChange({ enabled: e.target.checked })
                     }
@@ -646,8 +771,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <textarea
                 rows={3}
-                value={settings.textOverlay.content}
-                disabled={!settings.textOverlay.enabled}
+                value={activeTextLayer.content}
+                disabled={!activeTextLayer.enabled}
                 onChange={(e) => onTextChange({ content: e.target.value })}
                 placeholder="Type poster headline..."
                 className="w-full px-2.5 py-2 text-xs leading-relaxed bg-[#18181D] border border-white/10 rounded text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#FF5C35] disabled:opacity-40 resize-none"
@@ -656,7 +781,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               {/* Google Font Picker & Custom Loader */}
               <div
                 className={`space-y-2 ${
-                  !settings.textOverlay.enabled
+                  !activeTextLayer.enabled
                     ? 'opacity-40 pointer-events-none'
                     : ''
                 }`}
@@ -666,7 +791,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   <span className="text-[10px] text-zinc-400 truncate max-w-[160px]">
                     {fontLoading
                       ? 'Loading font...'
-                      : settings.textOverlay.fontFamily}
+                      : activeTextLayer.fontFamily}
                   </span>
                 </div>
 
@@ -716,7 +841,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <div className="max-h-36 overflow-y-auto studio-scroll rounded border border-white/[0.08] bg-[#16161B] divide-y divide-white/[0.05]">
                   {filteredFonts.map((font) => {
                     const isSelected =
-                      settings.textOverlay.fontFamily.toLowerCase() ===
+                      activeTextLayer.fontFamily.toLowerCase() ===
                       font.family.toLowerCase();
                     return (
                       <button
@@ -752,10 +877,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       type="button"
                       onClick={() => {
                         onTextChange({ fontWeight: w });
-                        onLoadGoogleFont(settings.textOverlay.fontFamily, w);
+                        onLoadGoogleFont(activeTextLayer.fontFamily, w);
                       }}
                       className={`py-1 font-mono text-[10px] rounded border transition-colors cursor-pointer ${
-                        settings.textOverlay.fontWeight === w
+                        activeTextLayer.fontWeight === w
                           ? 'bg-[#25252F] border-[#FF5C35] text-white'
                           : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
                       }`}
@@ -768,33 +893,33 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <NumberSliderControl
                 label="Font Size"
-                value={settings.textOverlay.fontSize}
+                value={activeTextLayer.fontSize}
                 min={3}
                 max={22}
                 step={0.5}
                 unit="%"
-                disabled={!settings.textOverlay.enabled}
+                disabled={!activeTextLayer.enabled}
                 onChange={(fontSize) => onTextChange({ fontSize })}
               />
 
               <NumberSliderControl
                 label="Line Height"
-                value={settings.textOverlay.lineHeight}
+                value={activeTextLayer.lineHeight}
                 min={0.8}
                 max={1.8}
                 step={0.02}
-                disabled={!settings.textOverlay.enabled}
+                disabled={!activeTextLayer.enabled}
                 onChange={(lineHeight) => onTextChange({ lineHeight })}
               />
 
               <NumberSliderControl
                 label="Letter Spacing"
-                value={settings.textOverlay.letterSpacing}
+                value={activeTextLayer.letterSpacing}
                 min={-6}
                 max={20}
                 step={0.5}
                 unit="px"
-                disabled={!settings.textOverlay.enabled}
+                disabled={!activeTextLayer.enabled}
                 onChange={(letterSpacing) => onTextChange({ letterSpacing })}
               />
 
@@ -807,10 +932,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <button
                       key={m.id}
                       type="button"
-                      disabled={!settings.textOverlay.enabled}
+                      disabled={!activeTextLayer.enabled}
                       onClick={() => onTextChange({ renderMode: m.id })}
                       className={`py-1 text-[10px] font-medium rounded-xs transition-colors cursor-pointer disabled:opacity-40 ${
-                        settings.textOverlay.renderMode === m.id
+                        activeTextLayer.renderMode === m.id
                           ? 'bg-[#2B2B35] text-white'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
@@ -830,10 +955,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <button
                       key={p.id}
                       type="button"
-                      disabled={!settings.textOverlay.enabled}
+                      disabled={!activeTextLayer.enabled}
                       onClick={() => onTextChange({ placement: p.id })}
                       className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer disabled:opacity-40 ${
-                        settings.textOverlay.placement === p.id
+                        activeTextLayer.placement === p.id
                           ? 'bg-[#24242D] border-[#FF5C35] text-white'
                           : 'bg-[#17171C] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
                       }`}
@@ -846,8 +971,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <HexColorField
                 label="Text Color"
-                value={settings.textOverlay.color}
-                disabled={!settings.textOverlay.enabled}
+                value={activeTextLayer.color}
+                disabled={!activeTextLayer.enabled}
                 onChange={(color) => onTextChange({ color })}
               />
             </div>

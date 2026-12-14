@@ -1,4 +1,9 @@
-import { BitmapSettings, ColorPalette } from '../types/bitmap';
+import {
+  BitmapSettings,
+  ColorPalette,
+  ObjectFillConfig,
+  StudioLayer,
+} from '../types/bitmap';
 import { BUILT_IN_PALETTES } from './colorLibrary';
 import { parseCustomSvgCell } from './customSvgCell';
 
@@ -32,6 +37,22 @@ export interface RenderedCell {
   scale: number;
 }
 
+export interface BridgeGeometry {
+  color: string;
+  p1x: number;
+  p1y: number;
+  p2x: number;
+  p2y: number;
+  p3x: number;
+  p3y: number;
+  p4x: number;
+  p4y: number;
+  c1x: number;
+  c1y: number;
+  c2x: number;
+  c2y: number;
+}
+
 export interface RenderResult {
   width: number;
   height: number;
@@ -39,6 +60,7 @@ export interface RenderResult {
   rows: number;
   cellSize: number;
   cells: RenderedCell[];
+  bridges: BridgeGeometry[];
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -66,13 +88,39 @@ function clamp255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
+function rotateHueRgb(
+  r: number,
+  g: number,
+  b: number,
+  degrees: number
+): [number, number, number] {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const nr =
+    r * (0.213 + cos * 0.787 - sin * 0.213) +
+    g * (0.715 - cos * 0.715 - sin * 0.715) +
+    b * (0.072 - cos * 0.072 + sin * 0.928);
+  const ng =
+    r * (0.213 - cos * 0.213 + sin * 0.143) +
+    g * (0.715 + cos * 0.285 + sin * 0.14) +
+    b * (0.072 - cos * 0.072 - sin * 0.283);
+  const nb =
+    r * (0.213 - cos * 0.213 - sin * 0.787) +
+    g * (0.715 - cos * 0.715 + sin * 0.715) +
+    b * (0.072 + cos * 0.928 + sin * 0.072);
+  return [clamp255(nr), clamp255(ng), clamp255(nb)];
+}
+
 function applyToneAdjustments(
   r: number,
   g: number,
   b: number,
   brightness: number,
   contrast: number,
-  saturation: number
+  saturation: number,
+  hueShift: number,
+  temperature: number
 ): [number, number, number] {
   const bOffset = brightness * 1.1;
   const cNorm = contrast * 2.55;
@@ -81,6 +129,16 @@ function applyToneAdjustments(
   let nr = clamp255(cFactor * (r + bOffset - 128) + 128);
   let ng = clamp255(cFactor * (g + bOffset - 128) + 128);
   let nb = clamp255(cFactor * (b + bOffset - 128) + 128);
+
+  if (temperature !== 0) {
+    const t = temperature * 0.45;
+    nr = clamp255(nr + t);
+    nb = clamp255(nb - t);
+  }
+
+  if (hueShift !== 0) {
+    [nr, ng, nb] = rotateHueRgb(nr, ng, nb, hueShift);
+  }
 
   if (saturation !== 0) {
     const gray = 0.299 * nr + 0.587 * ng + 0.114 * nb;
@@ -152,6 +210,127 @@ function getOrderedThreshold(
 function hashNoise(gx: number, gy: number): number {
   const n = Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453123;
   return n - Math.floor(n);
+}
+
+/**
+ * Paints a professional Solid / Linear / Radial / Conic / Mesh color gradient directly
+ * inside the alpha silhouette of any flat object (via source-atop), transforming flat
+ * monochrome icons/logos into vivid multi-tone studio artwork prior to bitmap dithering.
+ */
+function applyObjectFillToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fill: ObjectFillConfig
+): void {
+  if (fill.mode === 'original' || fill.opacity <= 0) return;
+
+  const sortedStops = [...fill.stops].sort((a, b) => a.position - b.position);
+  if (sortedStops.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.globalAlpha = Math.max(0, Math.min(1, fill.opacity / 100));
+
+  if (fill.mode === 'solid') {
+    ctx.fillStyle = fill.solidColor;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  if (fill.mode === 'linear') {
+    const rad = ((fill.angle - 90) * Math.PI) / 180;
+    const cx = width / 2;
+    const cy = height / 2;
+    const halfLen =
+      (Math.abs(width * Math.cos(rad)) + Math.abs(height * Math.sin(rad))) / 2;
+    const grad = ctx.createLinearGradient(
+      cx - Math.cos(rad) * halfLen,
+      cy - Math.sin(rad) * halfLen,
+      cx + Math.cos(rad) * halfLen,
+      cy + Math.sin(rad) * halfLen
+    );
+    sortedStops.forEach((s) => {
+      grad.addColorStop(Math.max(0, Math.min(1, s.position / 100)), s.color);
+    });
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  if (fill.mode === 'radial') {
+    const cx = (fill.centerX / 100) * width;
+    const cy = (fill.centerY / 100) * height;
+    const r = (fill.radius / 100) * Math.max(width, height) * 0.72;
+    const grad = ctx.createRadialGradient(cx, cy, r * 0.02, cx, cy, Math.max(4, r));
+    sortedStops.forEach((s) => {
+      grad.addColorStop(Math.max(0, Math.min(1, s.position / 100)), s.color);
+    });
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  if (fill.mode === 'conic') {
+    const cx = (fill.centerX / 100) * width;
+    const cy = (fill.centerY / 100) * height;
+    const startRad = (fill.angle * Math.PI) / 180;
+    if (typeof ctx.createConicGradient === 'function') {
+      const grad = ctx.createConicGradient(startRad, cx, cy);
+      sortedStops.forEach((s) => {
+        grad.addColorStop(Math.max(0, Math.min(1, s.position / 100)), s.color);
+      });
+      // Smoothly wrap conic seam back to first color
+      if (sortedStops[sortedStops.length - 1].position < 99) {
+        grad.addColorStop(1, sortedStops[0].color);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      ctx.fillStyle = sortedStops[0].color;
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // 'mesh' — 4-point luminous studio mesh glow projected onto the object silhouette
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext('2d')!;
+  octx.fillStyle = sortedStops[0].color;
+  octx.fillRect(0, 0, width, height);
+
+  const anchors = [
+    { x: 0.22, y: 0.26 },
+    { x: 0.78, y: 0.28 },
+    { x: 0.72, y: 0.78 },
+    { x: 0.26, y: 0.76 },
+  ];
+  const angleRad = (fill.angle * Math.PI) / 180;
+  const maxR = Math.max(width, height) * (fill.radius / 100) * 0.8;
+
+  sortedStops.forEach((s, idx) => {
+    const base = anchors[idx % anchors.length];
+    const rx = base.x - 0.5;
+    const ry = base.y - 0.5;
+    const px =
+      (0.5 + rx * Math.cos(angleRad) - ry * Math.sin(angleRad)) * width;
+    const py =
+      (0.5 + rx * Math.sin(angleRad) + ry * Math.cos(angleRad)) * height;
+    const g = octx.createRadialGradient(px, py, maxR * 0.05, px, py, maxR);
+    g.addColorStop(0, s.color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    octx.fillStyle = g;
+    octx.fillRect(0, 0, width, height);
+  });
+
+  ctx.drawImage(off, 0, 0);
+  ctx.restore();
 }
 
 function drawSpacedLine(
@@ -294,6 +473,30 @@ export function drawTextOverlay(
   ctx.restore();
 }
 
+function drawRoundedSquarePath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  radius: number
+) {
+  const r = Math.min(size / 2, Math.max(0, radius));
+  if (r <= 0.1) {
+    ctx.rect(x, y, size, size);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + size - r, y);
+  ctx.quadraticCurveTo(x + size, y, x + size, y + r);
+  ctx.lineTo(x + size, y + size - r);
+  ctx.quadraticCurveTo(x + size, y + size, x + size - r, y + size);
+  ctx.lineTo(x + r, y + size);
+  ctx.quadraticCurveTo(x, y + size, x, y + size - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
 function drawStarPolygon(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -328,11 +531,135 @@ function drawHexagon(
   ctx.closePath();
 }
 
+/**
+ * Computes concave liquid/metaball Bézier bridges connecting neighboring bitmap cells
+ * along a chosen angle (0°-180°, e.g., 45° diagonal ribbons) or organically in all directions.
+ */
+function computeCellBridges(
+  cells: RenderedCell[],
+  cols: number,
+  rows: number,
+  cellSize: number,
+  baseDrawSize: number,
+  settings: BitmapSettings
+): BridgeGeometry[] {
+  if (settings.connectionMode === 'none' || settings.connectionStrength <= 0) {
+    return [];
+  }
+
+  const grid = new Array<RenderedCell | undefined>(cols * rows);
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    grid[c.gy * cols + c.gx] = c;
+  }
+
+  const axes: Array<{ dx: number; dy: number; angleDeg: number; isDiag: boolean }> = [
+    { dx: 1, dy: 0, angleDeg: 0, isDiag: false },
+    { dx: 1, dy: 1, angleDeg: 45, isDiag: true },
+    { dx: 0, dy: 1, angleDeg: 90, isDiag: false },
+    { dx: -1, dy: 1, angleDeg: 135, isDiag: true },
+  ];
+
+  const targetAngle = ((settings.connectionAngle % 180) + 180) % 180;
+  const strength = Math.max(0, Math.min(1, settings.connectionStrength / 100));
+  const minNeeded = 1.02 - strength * 0.72;
+
+  const activeAxes = axes
+    .map((ax) => {
+      let weight = 0;
+      if (settings.connectionMode === 'organic') {
+        weight = ax.isDiag ? 0.84 : 1.0;
+      } else {
+        const diff = Math.min(
+          Math.abs(ax.angleDeg - targetAngle),
+          180 - Math.abs(ax.angleDeg - targetAngle)
+        );
+        // Focused directional cone around chosen angle (~42° half-width)
+        weight = diff < 42 ? Math.cos((diff / 42) * (Math.PI / 2)) : 0;
+      }
+      return { ...ax, weight };
+    })
+    .filter((ax) => ax.weight > 0.08);
+
+  if (activeAxes.length === 0) return [];
+
+  const bridges: BridgeGeometry[] = [];
+
+  for (let i = 0; i < cells.length; i++) {
+    const a = cells[i];
+    const axCenter = a.gx * cellSize + cellSize / 2;
+    const ayCenter = a.gy * cellSize + cellSize / 2;
+    const rA = (baseDrawSize * a.scale) / 2;
+
+    for (let k = 0; k < activeAxes.length; k++) {
+      const axis = activeAxes[k];
+      const nx = a.gx + axis.dx;
+      const ny = a.gy + axis.dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const b = grid[ny * cols + nx];
+      if (!b) continue;
+
+      const avgScale = (a.scale + b.scale) / 2;
+      if (avgScale <= minNeeded) continue;
+
+      const bridgeT =
+        Math.min(1, (avgScale - minNeeded) / Math.max(0.12, 1 - minNeeded)) *
+        axis.weight;
+      if (bridgeT <= 0.05) continue;
+
+      const bxCenter = b.gx * cellSize + cellSize / 2;
+      const byCenter = b.gy * cellSize + cellSize / 2;
+      const rB = (baseDrawSize * b.scale) / 2;
+
+      const vx = bxCenter - axCenter;
+      const vy = byCenter - ayCenter;
+      const dist = Math.hypot(vx, vy);
+      if (dist < 0.001) continue;
+
+      const ux = vx / dist;
+      const uy = vy / dist;
+      const px = -uy;
+      const py = ux;
+
+      // Tuck attachment points slightly inside each cell for seamless rounded joints
+      const aX = axCenter + ux * rA * 0.28;
+      const aY = ayCenter + uy * rA * 0.28;
+      const bX = bxCenter - ux * rB * 0.28;
+      const bY = byCenter - uy * rB * 0.28;
+
+      const hA = rA * (0.58 + 0.36 * bridgeT);
+      const hB = rB * (0.58 + 0.36 * bridgeT);
+      const midX = (aX + bX) / 2;
+      const midY = (aY + bY) / 2;
+      const waist = Math.min(hA, hB) * (0.12 + 0.8 * bridgeT * bridgeT);
+
+      bridges.push({
+        color: a.color,
+        p1x: aX + px * hA,
+        p1y: aY + py * hA,
+        p2x: bX + px * hB,
+        p2y: bY + py * hB,
+        p3x: bX - px * hB,
+        p3y: bY - py * hB,
+        p4x: aX - px * hA,
+        p4y: aY - py * hA,
+        c1x: midX + px * waist,
+        c1y: midY + py * waist,
+        c2x: midX - px * waist,
+        c2y: midY - py * waist,
+      });
+    }
+  }
+
+  return bridges;
+}
+
 export function renderBitmapEffect(
   sourceCanvas: HTMLCanvasElement,
   targetCanvas: HTMLCanvasElement,
   settings: BitmapSettings,
-  palettes: ColorPalette[]
+  palettes: ColorPalette[],
+  skipLegacyText = false
 ): RenderResult {
   const width = sourceCanvas.width;
   const height = sourceCanvas.height;
@@ -347,20 +674,7 @@ export function renderBitmapEffect(
   const ctx = targetCanvas.getContext('2d')!;
   ctx.clearRect(0, 0, width, height);
 
-  // If Bitmap Effect layer is toggled hidden in Figma Layers panel, show clean source + text
-  if (!settings.effectEnabled) {
-    if (!settings.transparentBg) {
-      ctx.fillStyle = settings.backgroundColor;
-      ctx.fillRect(0, 0, width, height);
-    }
-    ctx.drawImage(sourceCanvas, 0, 0);
-    if (settings.textOverlay.enabled) {
-      drawTextOverlay(ctx, width, height, settings.textOverlay);
-    }
-    return { width, height, cols, rows, cellSize, cells: [] };
-  }
-
-  // Stage 1: Prepare object canvas (Knockout solid BG -> Scale -> Gaussian Pre-Blur)
+  // Stage 1: Prepare object canvas (Knockout solid BG -> Object Fill/Gradient -> Scale -> Gaussian Pre-Blur)
   const preparedCanvas = document.createElement('canvas');
   preparedCanvas.width = width;
   preparedCanvas.height = height;
@@ -368,7 +682,6 @@ export function renderBitmapEffect(
 
   let workingSource: HTMLCanvasElement = sourceCanvas;
 
-  // Optional 1-click white/black background knockout for non-transparent JPG/PNG objects
   if (settings.knockoutBg !== 'none') {
     const koCanvas = document.createElement('canvas');
     koCanvas.width = width;
@@ -399,6 +712,17 @@ export function renderBitmapEffect(
     workingSource = koCanvas;
   }
 
+  // Apply flat-object Color / Gradient Fill directly onto the object silhouette
+  if (settings.objectFill.mode !== 'original') {
+    const fillCanvas = document.createElement('canvas');
+    fillCanvas.width = width;
+    fillCanvas.height = height;
+    const fctx = fillCanvas.getContext('2d')!;
+    fctx.drawImage(workingSource, 0, 0);
+    applyObjectFillToCanvas(fctx, width, height, settings.objectFill);
+    workingSource = fillCanvas;
+  }
+
   const scaleFactor = Math.max(0.25, Math.min(1.5, settings.objectScale / 100));
   const drawW = width * scaleFactor;
   const drawH = height * scaleFactor;
@@ -412,7 +736,21 @@ export function renderBitmapEffect(
   pctx.drawImage(workingSource, drawX, drawY, drawW, drawH);
   pctx.restore();
 
+  // If Bitmap Effect adjustment layer is hidden, render the prepared colored/blurred object directly
+  if (!settings.effectEnabled) {
+    if (!settings.transparentBg) {
+      ctx.fillStyle = settings.backgroundColor;
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.drawImage(preparedCanvas, 0, 0);
+    if (!skipLegacyText && settings.textOverlay.enabled) {
+      drawTextOverlay(ctx, width, height, settings.textOverlay);
+    }
+    return { width, height, cols, rows, cellSize, cells: [], bridges: [] };
+  }
+
   if (
+    !skipLegacyText &&
     settings.textOverlay.enabled &&
     settings.textOverlay.renderMode === 'dithered'
   ) {
@@ -446,7 +784,9 @@ export function renderBitmapEffect(
       pixels[idx + 2],
       settings.brightness,
       settings.contrast,
-      settings.saturation
+      settings.saturation,
+      settings.hueShift,
+      settings.temperature
     );
     rBuf[i] = nr;
     gBuf[i] = ng;
@@ -455,8 +795,6 @@ export function renderBitmapEffect(
 
     let intensity = 0;
     if (settings.driveMode === 'alpha') {
-      // Shape Alpha mode: object transparency + Pre-Blur feather directly drives bitmap density.
-      // Works even on pure black SVG/PNG logos!
       const bShift = settings.brightness / 220;
       const cMult = 1 + settings.contrast / 120;
       intensity = Math.max(0, Math.min(1, (alpha - 0.5) * cMult + 0.5 + bShift));
@@ -489,7 +827,10 @@ export function renderBitmapEffect(
   const modFactor = Math.max(0, Math.min(1, settings.sizeModulation / 100));
 
   const computeCellScale = (intensity: number, isHalftone = false): number => {
-    const clamped = Math.max(0.15, Math.min(1.08, Math.sqrt(Math.max(0, intensity))));
+    const clamped = Math.max(
+      0.14,
+      Math.min(1.12, Math.sqrt(Math.max(0, intensity)))
+    );
     if (isHalftone) return clamped;
     if (modFactor <= 0) return 1;
     return 1 - modFactor + modFactor * clamped;
@@ -505,9 +846,11 @@ export function renderBitmapEffect(
     if (settings.colorMode === 'palette') {
       return findNearestPaletteColor(r, g, b, paletteRgb);
     }
-    // In Shape Alpha mode, very dark pixels (e.g. pure black logos) fall back to foregroundColor
-    // so they remain crisp and luminous on dark canvases.
-    if (settings.driveMode === 'alpha' && Math.max(r, g, b) < 28) {
+    if (
+      settings.driveMode === 'alpha' &&
+      settings.objectFill.mode === 'original' &&
+      Math.max(r, g, b) < 28
+    ) {
       return settings.foregroundColor;
     }
     if (settings.colorMode === 'original') {
@@ -616,7 +959,7 @@ export function renderBitmapEffect(
       for (let gx = 0; gx < cols; gx++) {
         const i = gy * cols + gx;
         const val = Math.max(0, Math.min(1, vBuf[i] + thresholdBias * 0.7));
-        if (val > 0.06) {
+        if (val > 0.05) {
           cells.push({
             gx,
             gy,
@@ -668,6 +1011,44 @@ export function renderBitmapEffect(
   const baseDrawSize = Math.max(1, cellSize * gapFactor);
   const rotRad = (settings.cellRotation * Math.PI) / 180;
   const hasRot = Math.abs(settings.cellRotation % 360) > 0.01;
+  const roundFactor = Math.max(0, Math.min(0.5, settings.cellRoundness / 100));
+
+  // Compute directional / organic liquid bridges between adjacent cells
+  const bridges = computeCellBridges(
+    cells,
+    cols,
+    rows,
+    cellSize,
+    baseDrawSize,
+    settings
+  );
+
+  // Paint bridges first (grouped by color)
+  if (bridges.length > 0) {
+    const bridgeByColor = new Map<string, BridgeGeometry[]>();
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      let arr = bridgeByColor.get(br.color);
+      if (!arr) {
+        arr = [];
+        bridgeByColor.set(br.color, arr);
+      }
+      arr.push(br);
+    }
+    bridgeByColor.forEach((group, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < group.length; i++) {
+        const br = group[i];
+        ctx.moveTo(br.p1x, br.p1y);
+        ctx.quadraticCurveTo(br.c1x, br.c1y, br.p2x, br.p2y);
+        ctx.lineTo(br.p3x, br.p3y);
+        ctx.quadraticCurveTo(br.c2x, br.c2y, br.p4x, br.p4y);
+        ctx.closePath();
+      }
+      ctx.fill();
+    });
+  }
 
   const parsedCustomSvg =
     settings.cellShape === 'custom-svg'
@@ -715,11 +1096,33 @@ export function renderBitmapEffect(
     }
 
     if (settings.cellShape === 'square' && !hasRot) {
-      for (let i = 0; i < group.length; i++) {
-        const c = group[i];
-        const sz = baseDrawSize * c.scale;
-        const offset = (cellSize - sz) / 2;
-        ctx.fillRect(c.gx * cellSize + offset, c.gy * cellSize + offset, sz, sz);
+      if (roundFactor <= 0.01) {
+        for (let i = 0; i < group.length; i++) {
+          const c = group[i];
+          const sz = baseDrawSize * c.scale;
+          const offset = (cellSize - sz) / 2;
+          ctx.fillRect(
+            c.gx * cellSize + offset,
+            c.gy * cellSize + offset,
+            sz,
+            sz
+          );
+        }
+      } else {
+        ctx.beginPath();
+        for (let i = 0; i < group.length; i++) {
+          const c = group[i];
+          const sz = baseDrawSize * c.scale;
+          const offset = (cellSize - sz) / 2;
+          drawRoundedSquarePath(
+            ctx,
+            c.gx * cellSize + offset,
+            c.gy * cellSize + offset,
+            sz,
+            sz * roundFactor
+          );
+        }
+        ctx.fill();
       }
       return;
     }
@@ -738,7 +1141,6 @@ export function renderBitmapEffect(
       return;
     }
 
-    // Rotatable & geometric primitives
     for (let i = 0; i < group.length; i++) {
       const c = group[i];
       const sz = baseDrawSize * c.scale;
@@ -751,7 +1153,13 @@ export function renderBitmapEffect(
       if (hasRot) ctx.rotate(rotRad);
 
       if (settings.cellShape === 'square' || settings.cellShape === 'custom-svg') {
-        ctx.fillRect(-r, -r, sz, sz);
+        if (roundFactor <= 0.01) {
+          ctx.fillRect(-r, -r, sz, sz);
+        } else {
+          ctx.beginPath();
+          drawRoundedSquarePath(ctx, -r, -r, sz, sz * roundFactor);
+          ctx.fill();
+        }
       } else if (settings.cellShape === 'circle') {
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
@@ -794,6 +1202,7 @@ export function renderBitmapEffect(
   });
 
   if (
+    !skipLegacyText &&
     settings.textOverlay.enabled &&
     settings.textOverlay.renderMode !== 'dithered'
   ) {
@@ -807,27 +1216,32 @@ export function renderBitmapEffect(
     rows,
     cellSize,
     cells,
+    bridges,
   };
 }
 
 /**
- * Generates clean, compact, Figma-pasteable vector SVG markup for every built-in
- * and Custom SVG cell shape.
+ * Generates clean, compact, Figma-pasteable vector SVG markup including
+ * rounded-square cells, concave angle-connected metaball bridges, Custom SVG cells,
+ * and visible Text layers.
  */
 export function buildVectorSvg(
   result: RenderResult,
-  settings: BitmapSettings
+  settings: BitmapSettings,
+  textLayers?: StudioLayer[]
 ): string {
-  const { width, height, cellSize, cells } = result;
+  const { width, height, cellSize, cells, bridges } = result;
   const gapFactor = 1 - settings.cellGap / 100;
   const baseDrawSize = Math.max(1, cellSize * gapFactor);
   const rotDeg = settings.cellRotation % 360;
   const hasRot = Math.abs(rotDeg) > 0.01;
+  const roundFactor = Math.max(0, Math.min(0.5, settings.cellRoundness / 100));
   const hasDynamicScale =
     settings.algorithm === 'halftone' || settings.sizeModulation > 0;
   const canMergeHorizontal =
     settings.cellShape === 'square' &&
     settings.cellGap === 0 &&
+    roundFactor <= 0.01 &&
     !hasRot &&
     !hasDynamicScale;
 
@@ -836,6 +1250,7 @@ export function buildVectorSvg(
       ? parseCustomSvgCell(settings.customSvgCell.svgMarkup)
       : null;
 
+  const f = (n: number) => +n.toFixed(2);
   const parts: string[] = [];
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">`
@@ -845,6 +1260,30 @@ export function buildVectorSvg(
     parts.push(
       `  <rect width="${width}" height="${height}" fill="${settings.backgroundColor}" />`
     );
+  }
+
+  // Emit liquid concave bridges grouped by color
+  if (bridges.length > 0) {
+    const bridgeMap = new Map<string, BridgeGeometry[]>();
+    for (let i = 0; i < bridges.length; i++) {
+      const b = bridges[i];
+      let arr = bridgeMap.get(b.color);
+      if (!arr) {
+        arr = [];
+        bridgeMap.set(b.color, arr);
+      }
+      arr.push(b);
+    }
+    bridgeMap.forEach((group, color) => {
+      const dCmds: string[] = [];
+      for (let i = 0; i < group.length; i++) {
+        const b = group[i];
+        dCmds.push(
+          `M${f(b.p1x)} ${f(b.p1y)}Q${f(b.c1x)} ${f(b.c1y)} ${f(b.p2x)} ${f(b.p2y)}L${f(b.p3x)} ${f(b.p3y)}Q${f(b.c2x)} ${f(b.c2y)} ${f(b.p4x)} ${f(b.p4y)}Z`
+        );
+      }
+      parts.push(`  <path fill="${color}" d="${dCmds.join('')}" />`);
+    });
   }
 
   const colorMap = new Map<string, RenderedCell[]>();
@@ -857,8 +1296,6 @@ export function buildVectorSvg(
     }
     arr.push(c);
   }
-
-  const f = (n: number) => +n.toFixed(2);
 
   colorMap.forEach((group, color) => {
     if (canMergeHorizontal) {
@@ -924,7 +1361,22 @@ export function buildVectorSvg(
       return;
     }
 
-    // General path builder supporting rotation and every built-in geometric shape
+    if (settings.cellShape === 'square' && !hasRot && roundFactor > 0.01) {
+      parts.push(`  <g fill="${color}">`);
+      for (let i = 0; i < group.length; i++) {
+        const c = group[i];
+        const sz = f(baseDrawSize * c.scale);
+        const x = f(c.gx * cellSize + (cellSize - sz) / 2);
+        const y = f(c.gy * cellSize + (cellSize - sz) / 2);
+        const rx = f(sz * roundFactor);
+        parts.push(
+          `    <rect x="${x}" y="${y}" width="${sz}" height="${sz}" rx="${rx}" />`
+        );
+      }
+      parts.push(`  </g>`);
+      return;
+    }
+
     const dCmds: string[] = [];
     const rotRad = (rotDeg * Math.PI) / 180;
     const cos = Math.cos(rotRad);
@@ -1003,10 +1455,19 @@ export function buildVectorSvg(
     parts.push(`  <path fill="${color}" d="${dCmds.join('')}" />`);
   });
 
-  if (settings.textOverlay.enabled && settings.textOverlay.content.trim()) {
-    const lines = settings.textOverlay.content.split('\n');
-    const fontPx = Math.max(16, Math.round((width * settings.textOverlay.fontSize) / 100));
-    const lineHeight = Math.round(fontPx * settings.textOverlay.lineHeight);
+  // Emit visible text layers (from StudioLayer[] if provided, else fallback to settings.textOverlay)
+  const escapeXml = (str: string) =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const emitTextNode = (t: BitmapSettings['textOverlay'], opacity = 1) => {
+    if (!t.enabled || !t.content.trim()) return;
+    const lines = t.content.split('\n');
+    const fontPx = Math.max(16, Math.round((width * t.fontSize) / 100));
+    const lineHeight = Math.round(fontPx * t.lineHeight);
     const padX = Math.round(width * 0.085);
     const padY = Math.round(height * 0.085);
     const totalHeight = lines.length * lineHeight;
@@ -1015,31 +1476,21 @@ export function buildVectorSvg(
     let anchor = 'start';
     let x = padX;
 
-    if (settings.textOverlay.placement === 'top-left') {
+    if (t.placement === 'top-left') {
       startY = padY + fontPx * 0.85;
-    } else if (settings.textOverlay.placement === 'center') {
+    } else if (t.placement === 'center') {
       startY = (height - totalHeight) / 2 + fontPx * 0.85;
       anchor = 'middle';
       x = width / 2;
-    } else if (settings.textOverlay.placement === 'bottom-center') {
+    } else if (t.placement === 'bottom-center') {
       anchor = 'middle';
       x = width / 2;
     }
 
-    const escapeXml = (str: string) =>
-      str
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-
-    const lsAttr =
-      settings.textOverlay.letterSpacing !== 0
-        ? ` letter-spacing="${settings.textOverlay.letterSpacing}px"`
-        : '';
-
+    const lsAttr = t.letterSpacing !== 0 ? ` letter-spacing="${t.letterSpacing}px"` : '';
+    const opAttr = opacity < 1 ? ` opacity="${f(opacity)}"` : '';
     parts.push(
-      `  <text x="${x}" y="${Math.round(startY)}" fill="${settings.textOverlay.color}" font-family="${escapeXml(settings.textOverlay.fontFamily)}, sans-serif" font-weight="${settings.textOverlay.fontWeight}" font-size="${fontPx}" text-anchor="${anchor}"${lsAttr}>`
+      `  <text x="${x}" y="${Math.round(startY)}" fill="${t.color}" font-family="${escapeXml(t.fontFamily)}, sans-serif" font-weight="${t.fontWeight}" font-size="${fontPx}" text-anchor="${anchor}"${lsAttr}${opAttr}>`
     );
     lines.forEach((line, idx) => {
       parts.push(
@@ -1047,6 +1498,17 @@ export function buildVectorSvg(
       );
     });
     parts.push(`  </text>`);
+  };
+
+  if (textLayers && textLayers.length > 0) {
+    for (let i = textLayers.length - 1; i >= 0; i--) {
+      const l = textLayers[i];
+      if (l.visible && l.kind === 'text' && l.text && l.text.enabled) {
+        emitTextNode(l.text, l.opacity / 100);
+      }
+    }
+  } else if (settings.textOverlay.enabled) {
+    emitTextNode(settings.textOverlay, 1);
   }
 
   parts.push(`</svg>`);

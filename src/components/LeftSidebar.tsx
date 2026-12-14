@@ -1,35 +1,54 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
+  CopyPlus,
   Eye,
   EyeOff,
-  Frame,
+  FolderArchive,
   Grid2x2,
   Image as ImageIcon,
   ImagePlus,
+  Lock,
+  Plus,
+  Sparkles,
   Trash2,
   Type,
+  Unlock,
 } from 'lucide-react';
-import { BitmapSettings, ColorPalette, StylePreset } from '../types/bitmap';
+import {
+  BitmapSettings,
+  ColorPalette,
+  LayerBlendMode,
+  StudioLayer,
+  StylePreset,
+} from '../types/bitmap';
 import { STARTER_ARTWORKS } from '../lib/starterArtworks';
 import { ColorLibraryPanel } from './ColorLibraryPanel';
+import { NumberSliderControl } from './NumberSliderControl';
 
 export type LeftSidebarTab = 'layers' | 'assets';
-export type SelectedLayer = 'frame' | 'effect' | 'text' | 'source';
 
 interface LeftSidebarProps {
   activeTab: LeftSidebarTab;
   onTabChange: (tab: LeftSidebarTab) => void;
-  selectedLayer: SelectedLayer;
-  onSelectLayer: (layer: SelectedLayer) => void;
+  layers: StudioLayer[];
+  selectedLayerId: string | null;
+  onSelectLayer: (id: string) => void;
+  onUpdateLayer: (id: string, patch: Partial<StudioLayer>) => void;
+  onMoveLayer: (id: string, direction: 'up' | 'down') => void;
+  onReorderLayer: (fromId: string, toId: string) => void;
+  onDuplicateLayer: (id: string) => void;
+  onDeleteLayer: (id: string) => void;
+  onAddTextLayer: () => void;
+  onAddStarterLayer: (starterId: string, replaceAll: boolean) => void;
+  onUploadFiles: (files: File[]) => void;
+  onOpenBulkModal: () => void;
+  bulkCount: number;
   settings: BitmapSettings;
   onToggleEffect: () => void;
-  onToggleText: () => void;
-  sourceLabel: string;
-  dimensions: { width: number; height: number };
-  activeStarterId: string | null;
-  onSelectStarter: (id: string) => void;
-  onUploadFile: (file: File) => void;
+  onFocusEffect: () => void;
   presets: StylePreset[];
   activePresetId: string | null;
   onSelectPreset: (preset: StylePreset) => void;
@@ -42,19 +61,35 @@ interface LeftSidebarProps {
   onUpdateCustomPalette: (palette: ColorPalette) => void;
 }
 
+const BLEND_MODES: Array<{ id: LayerBlendMode; label: string }> = [
+  { id: 'source-over', label: 'Normal' },
+  { id: 'multiply', label: 'Multiply' },
+  { id: 'screen', label: 'Screen' },
+  { id: 'overlay', label: 'Overlay' },
+  { id: 'difference', label: 'Difference' },
+  { id: 'lighten', label: 'Lighten' },
+  { id: 'darken', label: 'Darken' },
+];
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   activeTab,
   onTabChange,
-  selectedLayer,
+  layers,
+  selectedLayerId,
   onSelectLayer,
+  onUpdateLayer,
+  onMoveLayer,
+  onReorderLayer,
+  onDuplicateLayer,
+  onDeleteLayer,
+  onAddTextLayer,
+  onAddStarterLayer,
+  onUploadFiles,
+  onOpenBulkModal,
+  bulkCount,
   settings,
   onToggleEffect,
-  onToggleText,
-  sourceLabel,
-  dimensions,
-  activeStarterId,
-  onSelectStarter,
-  onUploadFile,
+  onFocusEffect,
   presets,
   activePresetId,
   onSelectPreset,
@@ -69,13 +104,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [showPresetForm, setShowPresetForm] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [dragLayerId, setDragLayerId] = useState<string | null>(null);
+
+  const selectedLayer =
+    layers.find((l) => l.id === selectedLayerId) ?? null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onUploadFile(file);
-      e.target.value = '';
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      onUploadFiles(files);
     }
+    e.target.value = '';
   };
 
   const handleSavePreset = (e: React.FormEvent) => {
@@ -87,131 +128,135 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     setShowPresetForm(false);
   };
 
+  const startRename = (layer: StudioLayer) => {
+    setRenamingId(layer.id);
+    setRenameDraft(layer.name);
+  };
+
+  const commitRename = () => {
+    if (renamingId && renameDraft.trim()) {
+      onUpdateLayer(renamingId, { name: renameDraft.trim() });
+    }
+    setRenamingId(null);
+  };
+
   return (
     <aside
       aria-label="Layers and Assets sidebar"
-      className="w-full lg:w-[252px] shrink-0 flex flex-col bg-[#111114] border-b lg:border-b-0 lg:border-r border-white/[0.08] lg:h-full"
+      className="w-full lg:w-[264px] shrink-0 flex flex-col bg-[#111114] border-b lg:border-b-0 lg:border-r border-white/[0.08] lg:h-full"
     >
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        multiple
+        accept="image/*,.svg"
         onChange={handleFileChange}
         className="hidden"
       />
 
-      {/* Figma-Style Layers / Assets Tab Header */}
-      <div className="h-10 px-3 flex items-center gap-4 border-b border-white/[0.07] shrink-0">
-        {(
-          [
-            { id: 'layers', label: 'Layers' },
-            { id: 'assets', label: 'Assets' },
-          ] as const
-        ).map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onTabChange(tab.id)}
-              className={`h-full text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                active
-                  ? 'border-[#FF5C35] text-white'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+      {/* Figma-Style Tabs Header */}
+      <div className="h-10 px-3 flex items-center justify-between border-b border-white/[0.07] shrink-0">
+        <div className="flex items-center gap-4 h-full">
+          {(
+            [
+              { id: 'layers', label: 'Layers' },
+              { id: 'assets', label: 'Assets' },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onTabChange(tab.id)}
+                className={`h-full text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[#FF5C35] text-white'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenBulkModal}
+          title="Bulk Object Batch Processor (36+ files)"
+          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-[#1A1A21] hover:bg-[#25252F] border border-white/10 text-zinc-200 transition-colors cursor-pointer"
+        >
+          <FolderArchive className="w-3 h-3 text-[#FF5C35]" />
+          <span>Bulk{bulkCount > 0 ? ` (${bulkCount})` : ''}</span>
+        </button>
       </div>
 
-      {/* Scrollable Sidebar Content */}
+      {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto studio-scroll">
         {activeTab === 'layers' ? (
           <div className="divide-y divide-white/[0.07]">
-            {/* Layer Tree */}
-            <div className="p-2.5 space-y-0.5">
-              {/* Root Artboard Frame */}
-              <button
-                type="button"
-                onClick={() => onSelectLayer('frame')}
-                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
-                  selectedLayer === 'frame'
-                    ? 'bg-[#FF5C35]/15 text-white'
-                    : 'text-zinc-300 hover:bg-white/[0.04]'
-                }`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <Frame className="w-3.5 h-3.5 text-[#FF5C35] shrink-0" />
-                  <span className="font-medium truncate">{sourceLabel}</span>
-                </span>
-                <span className="font-mono tabular-nums text-[10px] text-zinc-500 shrink-0">
-                  {dimensions.width}×{dimensions.height}
-                </span>
-              </button>
-
-              {/* Child Layer 1: Text Overlay */}
-              <div
-                className={`flex items-center justify-between gap-1 pl-5 pr-1.5 py-1 rounded text-xs transition-colors ${
-                  selectedLayer === 'text'
-                    ? 'bg-[#FF5C35]/15 text-white'
-                    : 'text-zinc-300 hover:bg-white/[0.04]'
-                }`}
-              >
+            {/* Pro Layer Action Strip */}
+            <div className="px-3 py-2 flex items-center justify-between gap-1 bg-[#0E0E12]">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => onSelectLayer('text')}
-                  className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Add Object / Image Layer (select multiple for Bulk)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-[#191920] hover:bg-[#24242E] border border-white/[0.08] text-zinc-200 transition-colors cursor-pointer"
                 >
-                  <Type className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                  <span
-                    className={`truncate ${
-                      !settings.textOverlay.enabled ? 'opacity-45 line-through' : ''
-                    }`}
-                  >
-                    Poster Typography
-                  </span>
+                  <ImagePlus className="w-3 h-3 text-[#FF5C35]" />
+                  <span>+ Object</span>
                 </button>
                 <button
                   type="button"
-                  onClick={onToggleText}
-                  title={
-                    settings.textOverlay.enabled
-                      ? 'Hide text layer'
-                      : 'Show text layer'
-                  }
-                  aria-label="Toggle text layer visibility"
-                  className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                  onClick={onAddTextLayer}
+                  title="Add Text Layer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-[#191920] hover:bg-[#24242E] border border-white/[0.08] text-zinc-200 transition-colors cursor-pointer"
                 >
-                  {settings.textOverlay.enabled ? (
-                    <Eye className="w-3.5 h-3.5" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5 text-zinc-600" />
-                  )}
+                  <Type className="w-3 h-3 text-zinc-300" />
+                  <span>+ Text</span>
                 </button>
               </div>
 
-              {/* Child Layer 2: Bitmap Dither Filter */}
-              <div
-                className={`flex items-center justify-between gap-1 pl-5 pr-1.5 py-1 rounded text-xs transition-colors ${
-                  selectedLayer === 'effect'
-                    ? 'bg-[#FF5C35]/15 text-white'
-                    : 'text-zinc-300 hover:bg-white/[0.04]'
-                }`}
-              >
+              {selectedLayer && (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateLayer(selectedLayer.id)}
+                    title="Duplicate Layer (Cmd/Ctrl+D)"
+                    className="p-1 text-zinc-400 hover:text-white rounded hover:bg-white/5 cursor-pointer"
+                  >
+                    <CopyPlus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={layers.length <= 1 || selectedLayer.locked}
+                    onClick={() => onDeleteLayer(selectedLayer.id)}
+                    title="Delete Layer (Backspace)"
+                    className="p-1 text-zinc-400 hover:text-red-400 rounded hover:bg-white/5 disabled:opacity-25 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Top Adjustment Layer: Master Bitgrid Filter */}
+            <div className="p-2">
+              <div className="flex items-center justify-between gap-1 px-2 py-1.5 rounded bg-[#191517] border border-[#FF5C35]/30 text-xs">
                 <button
                   type="button"
-                  onClick={() => onSelectLayer('effect')}
+                  onClick={onFocusEffect}
                   className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
                 >
                   <Grid2x2 className="w-3.5 h-3.5 text-[#FF5C35] shrink-0" />
                   <span
-                    className={`truncate ${
+                    className={`font-medium text-white truncate ${
                       !settings.effectEnabled ? 'opacity-45 line-through' : ''
                     }`}
                   >
-                    Bitmap Dither ({settings.pixelSize}px)
+                    Bitgrid FX ({settings.pixelSize}px)
                   </span>
                 </button>
                 <button
@@ -219,11 +264,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   onClick={onToggleEffect}
                   title={
                     settings.effectEnabled
-                      ? 'Hide bitmap effect'
-                      : 'Show bitmap effect'
+                      ? 'Hide Bitgrid effect'
+                      : 'Show Bitgrid effect'
                   }
-                  aria-label="Toggle bitmap effect visibility"
-                  className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                  aria-label="Toggle Bitgrid effect layer"
+                  className="p-1 text-zinc-300 hover:text-white cursor-pointer"
                 >
                   {settings.effectEnabled ? (
                     <Eye className="w-3.5 h-3.5" />
@@ -232,35 +277,232 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   )}
                 </button>
               </div>
-
-              {/* Child Layer 3: Source Image / Gradient */}
-              <div
-                className={`flex items-center justify-between gap-1 pl-5 pr-1.5 py-1 rounded text-xs transition-colors ${
-                  selectedLayer === 'source'
-                    ? 'bg-[#FF5C35]/15 text-white'
-                    : 'text-zinc-300 hover:bg-white/[0.04]'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectLayer('source')}
-                  className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                  <span className="truncate">Source Artwork</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Replace with image file"
-                  className="px-1.5 py-0.5 text-[10px] text-zinc-400 hover:text-white cursor-pointer"
-                >
-                  Replace
-                </button>
-              </div>
             </div>
 
-            {/* Quick Style Presets right below Layers */}
+            {/* Real Multi-Layer Stack (Top to Bottom, Draggable) */}
+            <div className="p-2 space-y-1">
+              <div className="px-1.5 pb-1 flex items-center justify-between text-[10px] text-zinc-500">
+                <span>Layer Stack ({layers.length})</span>
+                <span>Drag to reorder</span>
+              </div>
+
+              {layers.map((layer, idx) => {
+                const isSelected = layer.id === selectedLayerId;
+                const Icon =
+                  layer.kind === 'text'
+                    ? Type
+                    : layer.kind === 'starter'
+                      ? Sparkles
+                      : ImageIcon;
+
+                return (
+                  <div
+                    key={layer.id}
+                    draggable={!layer.locked}
+                    onDragStart={() => setDragLayerId(layer.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragLayerId && dragLayerId !== layer.id) {
+                        onReorderLayer(dragLayerId, layer.id);
+                      }
+                      setDragLayerId(null);
+                    }}
+                    onDragEnd={() => setDragLayerId(null)}
+                    className={`group flex items-center gap-1 px-2 py-1.5 rounded text-xs border transition-colors ${
+                      isSelected
+                        ? 'bg-[#FF5C35]/15 border-[#FF5C35]/50 text-white'
+                        : 'bg-[#15151A] border-transparent text-zinc-300 hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectLayer(layer.id)}
+                      onDoubleClick={() => startRename(layer)}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                    >
+                      <Icon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-[#FF5C35]' : 'text-zinc-400'
+                        }`}
+                      />
+                      {renamingId === layer.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={commitRename}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitRename();
+                            if (e.key === 'Escape') setRenamingId(null);
+                          }}
+                          className="w-full bg-[#0D0D10] px-1 py-0.5 text-xs text-white rounded border border-[#FF5C35] focus:outline-none"
+                        />
+                      ) : (
+                        <span
+                          className={`truncate ${
+                            !layer.visible ? 'opacity-40 line-through' : ''
+                          }`}
+                        >
+                          {layer.name}
+                        </span>
+                      )}
+                    </button>
+
+                    {/* Reorder Up/Down, Lock, Visibility */}
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onMoveLayer(layer.id, 'up')}
+                        title="Move layer up (Cmd/Ctrl+])"
+                        className="p-0.5 text-zinc-500 hover:text-white disabled:opacity-20 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === layers.length - 1}
+                        onClick={() => onMoveLayer(layer.id, 'down')}
+                        title="Move layer down (Cmd/Ctrl+[)"
+                        className="p-0.5 text-zinc-500 hover:text-white disabled:opacity-20 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                      >
+                        <ArrowDown className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateLayer(layer.id, { locked: !layer.locked })
+                        }
+                        title={layer.locked ? 'Unlock layer' : 'Lock layer'}
+                        className={`p-0.5 transition-colors cursor-pointer ${
+                          layer.locked
+                            ? 'text-[#FF5C35]'
+                            : 'text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {layer.locked ? (
+                          <Lock className="w-3 h-3" />
+                        ) : (
+                          <Unlock className="w-3 h-3" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateLayer(layer.id, { visible: !layer.visible })
+                        }
+                        title={layer.visible ? 'Hide layer' : 'Show layer'}
+                        className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        {layer.visible ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-zinc-600" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Selected Layer Blending & Transform Inspector */}
+            {selectedLayer && (
+              <div className="p-3 space-y-3 bg-[#0F0F13]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-zinc-200 truncate">
+                    Layer: {selectedLayer.name}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-500 uppercase">
+                    {selectedLayer.kind}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[10px] text-zinc-400">
+                    Blend Mode
+                  </span>
+                  <select
+                    aria-label="Layer blend mode"
+                    disabled={selectedLayer.locked}
+                    value={selectedLayer.blendMode}
+                    onChange={(e) =>
+                      onUpdateLayer(selectedLayer.id, {
+                        blendMode: e.target.value as LayerBlendMode,
+                      })
+                    }
+                    className="w-full px-2 py-1 text-[11px] bg-[#18181D] border border-white/[0.09] rounded text-zinc-200 focus:outline-none focus:border-[#FF5C35] disabled:opacity-40"
+                  >
+                    {BLEND_MODES.map((bm) => (
+                      <option key={bm.id} value={bm.id} className="bg-[#18181D]">
+                        {bm.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <NumberSliderControl
+                  label="Opacity"
+                  value={selectedLayer.opacity}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  disabled={selectedLayer.locked}
+                  onChange={(opacity) =>
+                    onUpdateLayer(selectedLayer.id, { opacity })
+                  }
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <NumberSliderControl
+                    label="Pos X"
+                    value={selectedLayer.x}
+                    min={-50}
+                    max={50}
+                    unit="%"
+                    disabled={selectedLayer.locked}
+                    onChange={(x) => onUpdateLayer(selectedLayer.id, { x })}
+                  />
+                  <NumberSliderControl
+                    label="Pos Y"
+                    value={selectedLayer.y}
+                    min={-50}
+                    max={50}
+                    unit="%"
+                    disabled={selectedLayer.locked}
+                    onChange={(y) => onUpdateLayer(selectedLayer.id, { y })}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <NumberSliderControl
+                    label="Scale"
+                    value={selectedLayer.scale}
+                    min={10}
+                    max={200}
+                    unit="%"
+                    disabled={selectedLayer.locked}
+                    onChange={(scale) =>
+                      onUpdateLayer(selectedLayer.id, { scale })
+                    }
+                  />
+                  <NumberSliderControl
+                    label="Rotate"
+                    value={selectedLayer.rotation}
+                    min={-180}
+                    max={180}
+                    unit="°"
+                    disabled={selectedLayer.locked}
+                    onChange={(rotation) =>
+                      onUpdateLayer(selectedLayer.id, { rotation })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Style Presets */}
             <div className="p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-300">
@@ -343,73 +585,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 })}
               </div>
             </div>
-
-            {/* Starter Compositions */}
-            <div className="p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-zinc-300">
-                  Source Canvas
-                </span>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#FF5C35] hover:text-[#ff7857] transition-colors cursor-pointer"
-                >
-                  <ImagePlus className="w-3 h-3" />
-                  <span>Upload</span>
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                {STARTER_ARTWORKS.map((art) => {
-                  const selected = activeStarterId === art.id;
-                  return (
-                    <button
-                      key={art.id}
-                      type="button"
-                      onClick={() => onSelectStarter(art.id)}
-                      className={`w-full flex items-center gap-2.5 p-1.5 rounded border text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-[#1D1D24] border-[#FF5C35]'
-                          : 'bg-[#16161B] border-white/[0.07] hover:border-white/20'
-                      }`}
-                    >
-                      <span
-                        className="w-7 h-7 rounded-xs shrink-0 border border-white/10"
-                        style={{ background: art.previewGradient }}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[11px] font-medium text-zinc-100 truncate">
-                          {art.name}
-                        </span>
-                        <span className="block text-[10px] text-zinc-500 font-mono tabular-nums">
-                          {art.category}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           </div>
         ) : (
           <div className="divide-y divide-white/[0.07]">
-            {/* Upload Custom Image */}
+            {/* Import Single or Bulk Objects */}
             <div className="p-3 space-y-2">
               <span className="block text-[11px] font-semibold text-zinc-300">
-                Import Image
+                Import Objects
               </span>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full flex flex-col items-center justify-center gap-1.5 py-4 px-3 rounded border border-dashed border-white/15 bg-[#16161B] hover:border-[#FF5C35] hover:bg-[#1B1B22] transition-colors cursor-pointer"
+                className="w-full flex flex-col items-center justify-center gap-1.5 py-3.5 px-3 rounded border border-dashed border-white/15 bg-[#16161B] hover:border-[#FF5C35] hover:bg-[#1B1B22] transition-colors cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-[#FF5C35]" />
                 <span className="text-[11px] font-medium text-zinc-100">
-                  Upload or drop image
+                  Add SVG, PNG, or JPG as Layer
                 </span>
                 <span className="text-[10px] text-zinc-500">
-                  PNG, JPG, WebP, SVG · Ctrl+V
+                  Select multiple files to open Bulk Processor
                 </span>
               </button>
             </div>
@@ -425,6 +619,59 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 onUpdateCustomPalette={onUpdateCustomPalette}
                 compact
               />
+            </div>
+
+            {/* Sample Templates (Never silently wipes your object!) */}
+            <div className="p-3 space-y-2">
+              <div>
+                <span className="block text-[11px] font-semibold text-zinc-300">
+                  Sample Templates
+                </span>
+                <span className="block text-[10px] text-zinc-500 mt-0.5">
+                  Add as a new layer or start a fresh canvas (Undo with Ctrl+Z)
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {STARTER_ARTWORKS.map((art) => (
+                  <div
+                    key={art.id}
+                    className="flex items-center gap-2 p-1.5 rounded border bg-[#16161B] border-white/[0.07]"
+                  >
+                    <span
+                      className="w-7 h-7 rounded-xs shrink-0 border border-white/10"
+                      style={{ background: art.previewGradient }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-zinc-100 truncate">
+                        {art.name}
+                      </div>
+                      <div className="text-[10px] text-zinc-500 font-mono tabular-nums">
+                        {art.category}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onAddStarterLayer(art.id, false)}
+                        title="Add as a new layer without removing existing objects"
+                        className="inline-flex items-center gap-0.5 px-1.5 py-1 text-[10px] font-medium bg-[#22222B] hover:bg-[#FF5C35] text-zinc-200 hover:text-white rounded transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                        <span>Layer</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAddStarterLayer(art.id, true)}
+                        title="Start fresh canvas with this sample template"
+                        className="px-1.5 py-1 text-[10px] text-zinc-400 hover:text-white bg-[#1B1B22] rounded transition-colors cursor-pointer"
+                      >
+                        New
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}
