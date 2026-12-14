@@ -6,7 +6,11 @@ import {
   Copy,
   Download,
   FileCode2,
+  RefreshCw,
+  RotateCcw,
   Search,
+  Shuffle,
+  X,
 } from 'lucide-react';
 import {
   BitmapSettings,
@@ -21,7 +25,7 @@ import {
   TextRenderMode,
 } from '../types/bitmap';
 import { GOOGLE_FONTS_CATALOG } from '../lib/googleFonts';
-import { normalizeHexInput } from '../lib/colorLibrary';
+import { generateThemedPalette, normalizeHexInput } from '../lib/colorLibrary';
 import { NumberSliderControl } from './NumberSliderControl';
 import { CustomMatrixEditor } from './CustomMatrixEditor';
 import { CustomSvgEditor } from './CustomSvgEditor';
@@ -724,8 +728,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               </div>
 
-              {/* Strict Max 5 Colors Output Lock */}
-              <div className="p-2.5 rounded bg-[#141419] border border-white/[0.08] space-y-2">
+              {/* Strict Max 5 Colors Output Lock with Full Per-Color Customization */}
+              <div className="p-2.5 rounded bg-[#141419] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-200 cursor-pointer select-none">
                     <input
@@ -745,7 +749,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
 
                 {settings.maxColorsEnabled && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="grid grid-cols-4 gap-1">
                       {[2, 3, 4, 5].map((cap) => (
                         <button
@@ -764,15 +768,158 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     </div>
 
                     {activeColors.length > 0 && (
-                      <div className="flex items-center gap-1">
-                        {activeColors.slice(0, 5).map((hex) => (
-                          <span
-                            key={hex}
-                            title={hex}
-                            className="h-3.5 flex-1 rounded-xs border border-white/15"
-                            style={{ backgroundColor: hex }}
-                          />
-                        ))}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                          <span className="text-zinc-400">
+                            Customize Output Colors
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {activeColors.length > 1 && (
+                              <button
+                                type="button"
+                                title="Rotate colors across slots"
+                                onClick={() => {
+                                  const curr = activeColors.slice(
+                                    0,
+                                    settings.maxColors
+                                  );
+                                  const rotated = [
+                                    curr[curr.length - 1],
+                                    ...curr.slice(0, -1),
+                                  ];
+                                  onChange({ maxColorOverrides: rotated });
+                                }}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-zinc-400 hover:text-white bg-[#1A1A21] border border-white/[0.08] rounded transition-colors cursor-pointer"
+                              >
+                                <Shuffle className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Generate custom studio palette for these slots"
+                              onClick={() => {
+                                const moods = [
+                                  'brand-spectrum',
+                                  'electric-darkroom',
+                                  'obsidian-coral',
+                                  'risograph-ink',
+                                ] as const;
+                                const pal = generateThemedPalette(
+                                  moods[Math.floor(Math.random() * moods.length)]
+                                );
+                                const slotCount = Math.min(
+                                  settings.maxColors,
+                                  Math.max(2, activeColors.length)
+                                );
+                                onChange({
+                                  maxColorOverrides: pal.colors
+                                    .slice(0, slotCount)
+                                    .map((c) => c.toUpperCase()),
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 font-medium text-white bg-[#FF5C35] hover:bg-[#ff6d4a] rounded transition-colors cursor-pointer"
+                            >
+                              <RefreshCw className="w-2.5 h-2.5" />
+                              <span>Gen</span>
+                            </button>
+                            {settings.maxColorOverrides.some(Boolean) && (
+                              <button
+                                type="button"
+                                title="Reset all slots to automatic colors"
+                                onClick={() =>
+                                  onChange({ maxColorOverrides: [] })
+                                }
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-zinc-400 hover:text-white bg-[#1A1A21] border border-white/[0.08] rounded transition-colors cursor-pointer"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          {activeColors
+                            .slice(0, settings.maxColors)
+                            .map((hex, slotIdx) => {
+                              const isCustom = Boolean(
+                                settings.maxColorOverrides[slotIdx]
+                              );
+                              const updateSlot = (nextHex: string | null) => {
+                                const next = Array.from(
+                                  {
+                                    length: Math.max(
+                                      settings.maxColorOverrides.length,
+                                      slotIdx + 1
+                                    ),
+                                  },
+                                  (_, i) => settings.maxColorOverrides[i] ?? null
+                                );
+                                next[slotIdx] = nextHex;
+                                onChange({ maxColorOverrides: next });
+                              };
+
+                              return (
+                                <div
+                                  key={`slot-${slotIdx}`}
+                                  className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#18181D] border border-white/[0.08]"
+                                >
+                                  <span className="font-mono tabular-nums text-[10px] text-zinc-500 w-3 shrink-0">
+                                    {slotIdx + 1}
+                                  </span>
+                                  <input
+                                    type="color"
+                                    value={hex}
+                                    aria-label={`Color slot ${slotIdx + 1}`}
+                                    onChange={(e) =>
+                                      updateSlot(e.target.value.toUpperCase())
+                                    }
+                                    className="w-4 h-4 rounded-xs cursor-pointer bg-transparent border-0 p-0 shrink-0"
+                                  />
+                                  <input
+                                    type="text"
+                                    defaultValue={hex}
+                                    key={`${slotIdx}-${hex}`}
+                                    maxLength={7}
+                                    aria-label={`Color slot ${slotIdx + 1} hex`}
+                                    onBlur={(e) => {
+                                      const norm = normalizeHexInput(
+                                        e.target.value
+                                      );
+                                      if (norm && norm !== hex) {
+                                        updateSlot(norm);
+                                      } else {
+                                        e.target.value = hex;
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        const norm = normalizeHexInput(
+                                          e.currentTarget.value
+                                        );
+                                        if (norm) updateSlot(norm);
+                                        e.currentTarget.blur();
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 bg-transparent font-mono text-[11px] text-zinc-200 uppercase focus:outline-none"
+                                  />
+                                  {isCustom ? (
+                                    <button
+                                      type="button"
+                                      title="Revert slot to auto color"
+                                      onClick={() => updateSlot(null)}
+                                      className="p-0.5 text-zinc-500 hover:text-white cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  ) : (
+                                    <span className="text-[9px] text-zinc-500 font-mono">
+                                      Auto
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                        </div>
                       </div>
                     )}
                   </div>

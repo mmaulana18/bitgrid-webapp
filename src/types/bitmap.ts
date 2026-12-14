@@ -165,6 +165,7 @@ export interface BitmapSettings {
   activePaletteId: string;
   maxColorsEnabled: boolean; // When true, strictly quantizes output to <= maxColors (max 5)
   maxColors: number; // 2 to 5
+  maxColorOverrides: Array<string | null>; // Optional custom hex per quantized output slot (0..4)
   foregroundColor: string;
   backgroundColor: string;
   transparentBg: boolean;

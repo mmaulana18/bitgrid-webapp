@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: BitmapSettings = {
   activePaletteId: 'bitgrid-spectrum',
   maxColorsEnabled: false,
   maxColors: 5,
+  maxColorOverrides: [],
   foregroundColor: '#F4F4F6',
   backgroundColor: '#000000',
   transparentBg: false,

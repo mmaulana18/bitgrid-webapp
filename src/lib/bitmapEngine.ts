@@ -809,11 +809,15 @@ function drawHexagon(
 function quantizeCellsToMaxColors(
   cells: RenderedCell[],
   enabled: boolean,
-  maxColors: number
+  maxColors: number,
+  overrides: Array<string | null> = []
 ): string[] {
   if (cells.length === 0) return [];
 
-  const freq = new Map<string, { hex: string; r: number; g: number; b: number; count: number }>();
+  const freq = new Map<
+    string,
+    { hex: string; r: number; g: number; b: number; count: number }
+  >();
   for (let i = 0; i < cells.length; i++) {
     const hex = cells[i].color.toUpperCase();
     const existing = freq.get(hex);
@@ -828,8 +832,32 @@ function quantizeCellsToMaxColors(
   const entries = Array.from(freq.values()).sort((a, b) => b.count - a.count);
   const limit = Math.max(2, Math.min(5, Math.round(maxColors)));
 
-  if (!enabled || entries.length <= limit) {
+  if (!enabled) {
     return entries.map((e) => e.hex);
+  }
+
+  const resolveSlotColor = (slotIdx: number, autoHex: string): string => {
+    const ov = overrides[slotIdx];
+    if (ov && /^#[0-9A-Fa-f]{6}$/.test(ov)) {
+      return ov.toUpperCase();
+    }
+    return autoHex.toUpperCase();
+  };
+
+  // Already within limit: preserve exact cluster slots and apply any user slot overrides
+  if (entries.length <= limit) {
+    const slotColors: string[] = [];
+    const remap = new Map<string, string>();
+    for (let i = 0; i < entries.length; i++) {
+      const finalHex = resolveSlotColor(i, entries[i].hex);
+      slotColors.push(finalHex);
+      remap.set(entries[i].hex, finalHex);
+    }
+    for (let i = 0; i < cells.length; i++) {
+      const mapped = remap.get(cells[i].color.toUpperCase());
+      if (mapped) cells[i].color = mapped;
+    }
+    return slotColors;
   }
 
   // Deterministic furthest-point seeding weighted mildly by frequency
@@ -865,6 +893,7 @@ function quantizeCellsToMaxColors(
 
   // 8 fast weighted K-Means refinement iterations
   const assignments = new Int32Array(entries.length);
+  const clusterWeights = new Float64Array(limit);
   for (let iter = 0; iter < 8; iter++) {
     const sumR = new Float64Array(limit);
     const sumG = new Float64Array(limit);
@@ -893,6 +922,7 @@ function quantizeCellsToMaxColors(
     }
 
     for (let c = 0; c < limit; c++) {
+      clusterWeights[c] = sumW[c];
       if (sumW[c] > 0) {
         centroids[c].r = sumR[c] / sumW[c];
         centroids[c].g = sumG[c] / sumW[c];
@@ -901,14 +931,27 @@ function quantizeCellsToMaxColors(
     }
   }
 
-  const paletteHex = centroids.map((c) => rgbToHex(c.r, c.g, c.b).toUpperCase());
-  const remap = new Map<string, string>();
-  const finalCounts = new Map<string, number>();
+  // Sort clusters by dominance descending so Slot 1..5 stay stable when editing colors
+  const sortedClusterOrder = Array.from({ length: limit }, (_, idx) => idx)
+    .filter((idx) => clusterWeights[idx] > 0)
+    .sort((a, b) => clusterWeights[b] - clusterWeights[a]);
 
+  const clusterToSlot = new Int32Array(limit).fill(0);
+  const slotColors: string[] = [];
+  sortedClusterOrder.forEach((clusterIdx, slotIdx) => {
+    clusterToSlot[clusterIdx] = slotIdx;
+    const autoHex = rgbToHex(
+      centroids[clusterIdx].r,
+      centroids[clusterIdx].g,
+      centroids[clusterIdx].b
+    ).toUpperCase();
+    slotColors.push(resolveSlotColor(slotIdx, autoHex));
+  });
+
+  const remap = new Map<string, string>();
   for (let i = 0; i < entries.length; i++) {
-    const targetHex = paletteHex[assignments[i]];
-    remap.set(entries[i].hex, targetHex);
-    finalCounts.set(targetHex, (finalCounts.get(targetHex) ?? 0) + entries[i].count);
+    const slotIdx = clusterToSlot[assignments[i]];
+    remap.set(entries[i].hex, slotColors[slotIdx]);
   }
 
   for (let i = 0; i < cells.length; i++) {
@@ -916,9 +959,7 @@ function quantizeCellsToMaxColors(
     if (mapped) cells[i].color = mapped;
   }
 
-  return Array.from(finalCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .map(([hex]) => hex);
+  return slotColors;
 }
 
 /**
@@ -1509,7 +1550,8 @@ export function renderBitmapEffect(
   const activeColors = quantizeCellsToMaxColors(
     cells,
     settings.maxColorsEnabled,
-    settings.maxColors
+    settings.maxColors,
+    settings.maxColorOverrides
   );
 
   // Compute proximity-only bridges between closest neighboring cells
